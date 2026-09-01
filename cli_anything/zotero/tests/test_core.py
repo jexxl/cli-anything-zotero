@@ -1948,8 +1948,12 @@ class WorkflowCoreTests(unittest.TestCase):
         response = {"ok": True, "data": {"ok": True}}
         value = "quote ' slash \\ newline\n "
         with mock.patch.object(client, "execute_js", return_value=response) as execute:
-            client.update_item_fields("REG12345", {"abstractNote": value})
-            self.assertIn(json.dumps(value, ensure_ascii=False), execute.call_args.args[0])
+            client.update_item_fields("REG12345", {"title": value}, item_type="book")
+            update_code = execute.call_args.args[0]
+            self.assertIn(json.dumps(value, ensure_ascii=False), update_code)
+            self.assertIn('"itemType": "book"', update_code)
+            self.assertLess(update_code.index("item.setType(typeID)"), update_code.index("item.setField(field, value)"))
+            self.assertIn("Item types can only be changed between regular item types", update_code)
             client.trash_item("REG12345")
             self.assertIn("Zotero.Items.trashTx", execute.call_args.args[0])
             client.restore_item("REG12345")

@@ -1267,9 +1267,10 @@ def item_build_index_command(ctx: click.Context) -> int:
 @item.command("update")
 @click.argument("item_key")
 @click.option("--field", "fields", multiple=True, help="Field to update as key=value. Repeatable.")
+@click.option("--type", "item_type", help="Change to another regular Zotero item type (for example, book).")
 @click.pass_context
 @_audited_write("item_update")
-def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ...]) -> int:
+def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ...], item_type: str | None) -> int:
     """Update metadata fields on an existing Zotero item (via JS bridge)."""
     fields_dict: dict[str, str] = {}
     for f in fields:
@@ -1277,9 +1278,9 @@ def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ..
             raise click.ClickException(f"Invalid field format (expected key=value): {f}")
         k, v = f.split("=", 1)
         fields_dict[k.strip()] = v.strip()
-    if not fields_dict:
-        raise click.ClickException("At least one --field key=value is required.")
-    result = current_bridge(ctx).update_item_fields(item_key, fields_dict)
+    if not fields_dict and not item_type:
+        raise click.ClickException("At least one --field key=value or --type is required.")
+    result = current_bridge(ctx).update_item_fields(item_key, fields_dict, item_type=item_type)
     return emit_js(ctx, result)
 
 

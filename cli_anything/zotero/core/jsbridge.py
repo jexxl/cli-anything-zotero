@@ -537,16 +537,39 @@ class JSBridgeClient:
         )
         return self.execute_js(check_js, wait_seconds=10)
 
-    def update_item_fields(self, item_key: str, fields_dict: dict[str, str], *, library_id: int = 1) -> dict:
-        if not fields_dict:
-            return {"ok": False, "error": "No fields provided"}
+    def update_item_fields(
+        self,
+        item_key: str,
+        fields_dict: dict[str, str],
+        *,
+        item_type: str | None = None,
+        library_id: int = 1,
+    ) -> dict:
+        if not fields_dict and not item_type:
+            return {"ok": False, "error": "No fields or item type provided"}
         js = (
-            f"var input = {_js({'key': item_key, 'fields': fields_dict})}; "
+            f"var input = {_js({'key': item_key, 'fields': fields_dict, 'itemType': item_type})}; "
             f"var item = Zotero.Items.getByLibraryAndKey({library_id}, input.key); "
             "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + input.key}; } "
+            "if ('itemType' in input.fields || 'itemTypeID' in input.fields) "
+            "  return {ok:false, code:'INVALID_FIELD', error:'Use --type to change the item type'}; "
+            "if (input.itemType) { "
+            "  var typeID = Zotero.ItemTypes.getID(input.itemType); "
+            "  if (!typeID) return {ok:false, code:'INVALID_ITEM_TYPE', error:'Unknown item type: ' + input.itemType}; "
+            "  var typeName = Zotero.ItemTypes.getName(typeID); "
+            "  if (!item.isRegularItem() || ['attachment','note','annotation'].includes(typeName)) "
+            "    return {ok:false, code:'INVALID_ITEM_TYPE_CHANGE', error:'Item types can only be changed between regular item types'}; "
+            "  for (var field of Object.keys(input.fields)) { "
+            "    var fieldID = Zotero.ItemFields.getID(field); "
+            "    if (!fieldID || !Zotero.ItemFields.isValidForType(fieldID, typeID)) "
+            "      return {ok:false, code:'INVALID_FIELD', error:'Field is not valid for ' + typeName + ': ' + field}; "
+            "  } "
+            "  item.setType(typeID); "
+            "} "
             "for (var [field, value] of Object.entries(input.fields)) item.setField(field, value); "
             f"await item.saveTx(); "
-            f"return 'OK: updated ' + item.getField('title').substring(0,60);"
+            f"return 'OK: updated ' + item.getField('title').substring(0,60) + "
+            f"  (input.itemType ? ' (type: ' + item.itemType + '; incompatible fields may have been removed)' : '');"
         )
         return self.execute_js(js, wait_seconds=4)
 
