@@ -94,7 +94,8 @@ def build_index(zotero_sqlite: str, *, batch_size: int = 20) -> dict:
 
     # Read items from Zotero SQLite
     try:
-        src = sqlite3.connect(f"file:{zotero_sqlite}?mode=ro&immutable=1", uri=True)
+        src = sqlite3.connect(f"file:{zotero_sqlite}?mode=ro", uri=True)
+        src.execute("PRAGMA query_only=ON")
         rows = src.execute("""
             SELECT i.key, MAX(CASE WHEN f.fieldName='title' THEN iv.value END),
                    MAX(CASE WHEN f.fieldName='abstractNote' THEN iv.value END)
@@ -183,7 +184,8 @@ def semantic_search(query: str, *, top_k: int = 10, min_score: float = 0.3, lang
         return {"ok": False, "data": None, "error": f"Embedding API error: {e}"}
 
     try:
-        conn = sqlite3.connect(f"file:{_VECTOR_DB}?mode=ro&immutable=1", uri=True)
+        conn = sqlite3.connect(f"file:{_VECTOR_DB}?mode=ro", uri=True)
+        conn.execute("PRAGMA query_only=ON")
         rows = _load_f32_vectors(conn, language=language)
         conn.close()
     except Exception as e:
@@ -220,7 +222,8 @@ def find_similar(item_key: str, *, top_k: int = 5, min_score: float = 0.5) -> di
         return {"ok": False, "data": None, "error": f"Vector DB not found: {_VECTOR_DB}"}
 
     try:
-        conn = sqlite3.connect(f"file:{_VECTOR_DB}?mode=ro&immutable=1", uri=True)
+        conn = sqlite3.connect(f"file:{_VECTOR_DB}?mode=ro", uri=True)
+        conn.execute("PRAGMA query_only=ON")
 
         target_row = conn.execute(
             "SELECT vector FROM vectors_f32 WHERE item_key = ? AND chunk_id = 0",

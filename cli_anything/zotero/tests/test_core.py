@@ -820,6 +820,14 @@ class SQLiteInspectionTests(unittest.TestCase):
         libraries = zotero_sqlite.fetch_libraries(self.env["sqlite_path"])
         self.assertEqual(len(libraries), 2)
         self.assertEqual([entry["type"] for entry in libraries], ["user", "group"])
+        self.assertEqual(libraries[1]["groupID"], 42)
+        self.assertEqual(libraries[1]["groupName"], "Sample Group")
+
+    def test_readonly_connection_uses_sqlite_locking_and_query_only(self):
+        with closing(zotero_sqlite.connect_readonly(self.env["sqlite_path"])) as conn:
+            self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM items")
 
     def test_fetch_collections_and_tree(self):
         collections = zotero_sqlite.fetch_collections(self.env["sqlite_path"], library_id=1)
@@ -1819,9 +1827,37 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertEqual(items[0]["key"], "REG12345")
         self.assertEqual(local_api.call_args.kwargs["params"]["qmode"], "fields")
 
+    def test_backend_selection_is_strict(self):
+        self.runtime.local_api_available = True
+        self.runtime.backend = "sqlite"
+        with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json") as local_api:
+            items = catalog.find_items(self.runtime, "Sample", limit=5)
+        self.assertEqual(items[0]["key"], "REG12345")
+        local_api.assert_not_called()
+
+        self.runtime.backend = "api"
+        self.runtime.local_api_available = False
+        with self.assertRaisesRegex(RuntimeError, "--backend api requires"):
+            catalog.find_items(self.runtime, "Sample", limit=5)
+        with self.assertRaisesRegex(RuntimeError, "only supported by the SQLite"):
+            catalog.find_items(self.runtime, "Sample Title", exact_title=True)
+
+    def test_api_and_sqlite_hide_the_same_trashed_item(self):
+        with closing(sqlite3.connect(self.env["sqlite_path"])) as conn:
+            conn.execute("INSERT INTO deletedItems VALUES (4, '2026-09-01 10:00:00')")
+            conn.commit()
+
+        self.runtime.backend = "sqlite"
+        self.assertEqual(catalog.find_items(self.runtime, "Second Item", limit=5), [])
+
+        self.runtime.backend = "api"
+        self.runtime.local_api_available = True
+        with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "REG67890"}]):
+            self.assertEqual(catalog.find_items(self.runtime, "Second Item", limit=5), [])
+
     def test_group_library_local_api_scope_and_search_routes(self):
         self.assertEqual(catalog.local_api_scope(self.runtime, 1), "/api/users/0")
-        self.assertEqual(catalog.local_api_scope(self.runtime, 2), "/api/groups/2")
+        self.assertEqual(catalog.local_api_scope(self.runtime, 2), "/api/groups/42")
 
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:
@@ -1833,13 +1869,13 @@ class WorkflowCoreTests(unittest.TestCase):
                     session={"current_library": 2},
                 )
         self.assertEqual(items[0]["libraryID"], 2)
-        self.assertIn("/api/groups/2/collections/GCOLLAAA/items/top", local_api.call_args.args[1])
+        self.assertIn("/api/groups/42/collections/GCOLLAAA/items/top", local_api.call_args.args[1])
 
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:
                 payload = catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2})
         self.assertEqual(payload[0]["key"], "GROUPKEY")
-        self.assertIn("/api/groups/2/searches/GSEARCHKEY/items", local_api.call_args.args[1])
+        self.assertIn("/api/groups/42/searches/GSEARCHKEY/items", local_api.call_args.args[1])
 
     def test_item_notes_and_note_get(self):
         item_notes = catalog.item_notes(self.runtime, "REG12345")
@@ -1929,7 +1965,7 @@ class WorkflowCoreTests(unittest.TestCase):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_text", return_value="TY  - JOUR\nER  - \n") as get_text:
                 export_payload = rendering.export_item(self.runtime, "GROUPKEY", "ris", session={"current_library": 2})
         self.assertEqual(export_payload["libraryID"], 2)
-        self.assertIn("/api/groups/2/items/GROUPKEY", get_text.call_args.args[1])
+        self.assertIn("/api/groups/42/items/GROUPKEY", get_text.call_args.args[1])
 
 
 class OpenAIUtilityTests(unittest.TestCase):

@@ -27,9 +27,10 @@ def connect_readonly(sqlite_path: Path | str) -> sqlite3.Connection:
     path = Path(sqlite_path).resolve()
     if not path.exists():
         raise FileNotFoundError(f"Zotero database not found: {path}")
-    uri = f"file:{path.as_posix()}?mode=ro&immutable=1"
+    uri = f"file:{path.as_posix()}?mode=ro"
     connection = sqlite3.connect(uri, uri=True, timeout=1.0)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only=ON")
     return connection
 
 
@@ -107,9 +108,11 @@ def fetch_libraries(sqlite_path: Path | str) -> list[dict[str, Any]]:
     with closing(connect_readonly(sqlite_path)) as conn:
         rows = conn.execute(
             """
-            SELECT libraryID, type, editable, filesEditable, version, storageVersion, lastSync, archived
-            FROM libraries
-            ORDER BY libraryID
+            SELECT l.libraryID, l.type, l.editable, l.filesEditable, l.version,
+                   l.storageVersion, l.lastSync, l.archived, g.groupID, g.name AS groupName
+            FROM libraries l
+            LEFT JOIN groups g ON g.libraryID = l.libraryID
+            ORDER BY l.libraryID
             """
         ).fetchall()
     return _as_dicts(rows)
@@ -120,9 +123,11 @@ def resolve_library(sqlite_path: Path | str, ref: str | int) -> Optional[dict[st
     with closing(connect_readonly(sqlite_path)) as conn:
         row = conn.execute(
             """
-            SELECT libraryID, type, editable, filesEditable, version, storageVersion, lastSync, archived
-            FROM libraries
-            WHERE libraryID = ?
+            SELECT l.libraryID, l.type, l.editable, l.filesEditable, l.version,
+                   l.storageVersion, l.lastSync, l.archived, g.groupID, g.name AS groupName
+            FROM libraries l
+            LEFT JOIN groups g ON g.libraryID = l.libraryID
+            WHERE l.libraryID = ?
             """,
             (library_id,),
         ).fetchone()

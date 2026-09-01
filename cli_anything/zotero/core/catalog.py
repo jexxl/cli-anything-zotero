@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from cli_anything.zotero.core import discovery
 from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.utils import zotero_http, zotero_sqlite
 
@@ -45,7 +46,9 @@ def local_api_scope(runtime: RuntimeContext, library_id: int) -> str:
     if library["type"] == "user":
         return "/api/users/0"
     if library["type"] == "group":
-        return f"/api/groups/{int(library['libraryID'])}"
+        if library.get("groupID") is None:
+            raise RuntimeError(f"Group ID not found for library: {library_id}")
+        return f"/api/groups/{int(library['groupID'])}"
     raise RuntimeError(f"Unsupported library type for Zotero Local API: {library['type']}")
 
 
@@ -116,7 +119,10 @@ def find_items(
         collection = get_collection(runtime, collection_ref, session=session)
     library_id = int(collection["libraryID"]) if collection else _default_library(runtime, session)
 
-    if not exact_title and runtime.local_api_available:
+    use_api = not exact_title and discovery.use_local_api(runtime)
+    if runtime.backend == "api" and exact_title:
+        raise RuntimeError("--exact-title is only supported by the SQLite backend")
+    if use_api:
         scope = local_api_scope(runtime, library_id)
         path = f"{scope}/collections/{collection['key']}/items/top" if collection else f"{scope}/items/top"
         payload = zotero_http.local_api_get_json(
@@ -132,7 +138,7 @@ def find_items(
             resolved = zotero_sqlite.resolve_item(sqlite_path, key, library_id=library_id, trash=trash)
             if resolved:
                 results.append(resolved)
-        if results:
+        if results or runtime.backend == "api":
             return results[:limit]
 
     collection_id = int(collection["collectionID"]) if collection else None
@@ -220,8 +226,7 @@ def get_search(runtime: RuntimeContext, ref: str | int | None, session: dict[str
 
 
 def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> Any:
-    if not runtime.local_api_available:
-        raise RuntimeError("search items requires the Zotero Local API to be running and enabled")
+    discovery.require_local_api(runtime)
     search = get_search(runtime, ref, session=session)
     scope = local_api_scope(runtime, int(search["libraryID"]))
     records = zotero_http.local_api_get_json(

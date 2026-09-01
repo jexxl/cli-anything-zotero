@@ -582,11 +582,11 @@ class CliEntrypointTests(unittest.TestCase):
             self.assertIn("GROUPKEY", search_result.stdout)
 
         get_paths = [entry["path"] for entry in server["calls"] if entry["method"] == "GET"]
-        self.assertTrue(any("/api/groups/2/collections/GCOLLAAA/items/top" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/items/GROUPKEY?format=ris" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/items/GROUPKEY?format=json&include=citation" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/items/GROUPKEY?format=json&include=bib" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/searches/GSEARCHKEY/items?format=json" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/42/collections/GCOLLAAA/items/top" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/42/items/GROUPKEY?format=ris" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/42/items/GROUPKEY?format=json&include=citation" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/42/items/GROUPKEY?format=json&include=bib" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/42/searches/GSEARCHKEY/items?format=json" in path for path in get_paths))
 
     def test_import_file_subprocess(self):
         import_path = Path(self.tmpdir.name) / "sample.ris"

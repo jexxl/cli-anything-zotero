@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from cli_anything.zotero.core import discovery
 from cli_anything.zotero.core.catalog import get_item, local_api_scope
 from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.utils import zotero_http
@@ -11,11 +12,7 @@ SUPPORTED_EXPORT_FORMATS = ("ris", "bibtex", "biblatex", "csljson", "csv", "mods
 
 
 def _require_local_api(runtime: RuntimeContext) -> None:
-    if not runtime.local_api_available:
-        raise RuntimeError(
-            "Zotero Local API is not available. Start Zotero and enable "
-            "`extensions.zotero.httpServer.localAPI.enabled` first."
-        )
+    discovery.require_local_api(runtime)
 
 
 def _resolve_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -51,6 +51,23 @@ def build_runtime_context(*, backend: str = "auto", data_dir: str | None = None,
     )
 
 
+def use_local_api(runtime: RuntimeContext) -> bool:
+    """Return whether a dual-backend read must use the Local API."""
+    if runtime.backend == "sqlite":
+        return False
+    if runtime.backend == "api" and not runtime.local_api_available:
+        raise RuntimeError("--backend api requires the Zotero Local API to be running and enabled")
+    return runtime.local_api_available
+
+
+def require_local_api(runtime: RuntimeContext) -> None:
+    if not runtime.local_api_available:
+        raise RuntimeError(
+            "Zotero Local API is not available. Start Zotero and enable "
+            "`extensions.zotero.httpServer.localAPI.enabled` first."
+        )
+
+
 def _macos_app_bundle_for_executable(executable: Path) -> Path | None:
     for parent in (executable, *executable.parents):
         if parent.suffix == ".app":
