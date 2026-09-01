@@ -1117,6 +1117,7 @@ class ImportCoreTests(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
         self.env = create_sample_environment(Path(self.tmpdir.name))
         self.runtime = discovery.build_runtime_context(
+            backend="sqlite",
             data_dir=str(self.env["data_dir"]),
             profile_dir=str(self.env["profile_dir"]),
             executable=str(self.env["executable"]),
@@ -1816,6 +1817,7 @@ class WorkflowCoreTests(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
         self.env = create_sample_environment(Path(self.tmpdir.name))
         self.runtime = discovery.build_runtime_context(
+            backend="sqlite",
             data_dir=str(self.env["data_dir"]),
             profile_dir=str(self.env["profile_dir"]),
             executable=str(self.env["executable"]),
@@ -1832,19 +1834,28 @@ class WorkflowCoreTests(unittest.TestCase):
         exact = catalog.find_items(self.runtime, "Sample Title", exact_title=True, limit=10, session={})
         self.assertEqual(exact[0]["itemID"], 1)
 
-    def test_collection_scoped_item_find_prefers_local_api(self):
-        with mock.patch.object(self.runtime, "local_api_available", True):
-            with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "REG12345"}]) as local_api:
-                items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, session={})
-        local_api.assert_called_once()
+    def test_live_catalog_does_not_open_sqlite(self):
+        self.runtime.backend = "auto"
+        self.runtime.connector_available = True
+
+        def live_read(operation, **params):
+            data = [{"libraryID": 1, "type": "user"}] if operation == "libraries" else [{"key": "LIVEITEM", "title": "Live"}]
+            return {"ok": True, "data": data}
+
+        with (
+            mock.patch.object(jsbridge.JSBridgeClient, "catalog_read", side_effect=live_read),
+            mock.patch.object(zotero_sqlite, "fetch_items", side_effect=AssertionError("SQLite must not be opened")),
+        ):
+            items = catalog.list_items(self.runtime, limit=1)
+        self.assertEqual(items[0]["key"], "LIVEITEM")
+
+    def test_collection_scoped_item_find_sqlite(self):
+        items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, session={})
         self.assertEqual(items[0]["key"], "REG12345")
 
-    def test_item_find_passes_quick_search_scope_to_local_api(self):
-        with mock.patch.object(self.runtime, "local_api_available", True):
-            with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "REG12345"}]) as local_api:
-                items = catalog.find_items(self.runtime, "tag value", limit=5, search_scope="fields", session={})
+    def test_item_find_accepts_quick_search_scope_offline(self):
+        items = catalog.find_items(self.runtime, "Sample", limit=5, search_scope="fields", session={})
         self.assertEqual(items[0]["key"], "REG12345")
-        self.assertEqual(local_api.call_args.kwargs["params"]["qmode"], "fields")
 
     def test_backend_selection_is_strict(self):
         self.runtime.local_api_available = True
@@ -1855,11 +1866,10 @@ class WorkflowCoreTests(unittest.TestCase):
         local_api.assert_not_called()
 
         self.runtime.backend = "api"
+        self.runtime.connector_available = False
         self.runtime.local_api_available = False
         with self.assertRaisesRegex(RuntimeError, "--backend api requires"):
             catalog.find_items(self.runtime, "Sample", limit=5)
-        with self.assertRaisesRegex(RuntimeError, "only supported by the SQLite"):
-            catalog.find_items(self.runtime, "Sample Title", exact_title=True)
 
     def test_api_and_sqlite_hide_the_same_trashed_item(self):
         with closing(sqlite3.connect(self.env["sqlite_path"])) as conn:
@@ -1870,25 +1880,26 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertEqual(catalog.find_items(self.runtime, "Second Item", limit=5), [])
 
         self.runtime.backend = "api"
-        self.runtime.local_api_available = True
-        with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "REG67890"}]):
+        self.runtime.connector_available = True
+        def live_read(operation, **params):
+            data = [{"libraryID": 1, "type": "user"}] if operation == "libraries" else []
+            return {"ok": True, "data": data}
+
+        with mock.patch.object(jsbridge.JSBridgeClient, "catalog_read", side_effect=live_read):
             self.assertEqual(catalog.find_items(self.runtime, "Second Item", limit=5), [])
 
     def test_group_library_local_api_scope_and_search_routes(self):
         self.assertEqual(catalog.local_api_scope(self.runtime, 1), "/api/users/0")
         self.assertEqual(catalog.local_api_scope(self.runtime, 2), "/api/groups/42")
 
-        with mock.patch.object(self.runtime, "local_api_available", True):
-            with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:
-                items = catalog.find_items(
-                    self.runtime,
-                    "Group",
-                    collection_ref="GCOLLAAA",
-                    limit=5,
-                    session={"current_library": 2},
-                )
+        items = catalog.find_items(
+            self.runtime,
+            "Group",
+            collection_ref="GCOLLAAA",
+            limit=5,
+            session={"current_library": 2},
+        )
         self.assertEqual(items[0]["libraryID"], 2)
-        self.assertIn("/api/groups/42/collections/GCOLLAAA/items/top", local_api.call_args.args[1])
 
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:

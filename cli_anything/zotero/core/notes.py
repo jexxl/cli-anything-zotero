@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from cli_anything.zotero.core.catalog import get_item
+from cli_anything.zotero.core.catalog import get_item, item_notes
 from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.core import jsbridge
 from cli_anything.zotero.utils import zotero_http, zotero_sqlite
@@ -21,23 +21,14 @@ def _require_connector(runtime: RuntimeContext) -> None:
 def get_note(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
     if ref is None:
         raise RuntimeError("Note reference required")
-    session = session or {}
-    library_id = session.get("current_library")
-    note = zotero_sqlite.resolve_item(
-        runtime.environment.sqlite_path,
-        ref,
-        library_id=zotero_sqlite.normalize_library_ref(library_id) if library_id is not None else None,
-    )
-    if not note:
-        raise RuntimeError(f"Note not found: {ref}")
+    note = get_item(runtime, ref, session=session)
     if note["typeName"] != "note":
         raise RuntimeError(f"Item is not a note: {ref}")
     return note
 
 
 def get_item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    parent_item = get_item(runtime, ref, session=session)
-    return zotero_sqlite.fetch_item_notes(runtime.environment.sqlite_path, parent_item["itemID"])
+    return item_notes(runtime, ref, session=session)
 
 
 def _html_paragraphs(text: str) -> str:

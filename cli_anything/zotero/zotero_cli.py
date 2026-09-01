@@ -413,7 +413,7 @@ def _import_exit_code(payload: dict[str, Any]) -> int:
 @click.version_option(__version__, prog_name="cli-anything-zotero")
 @click.pass_context
 def cli(ctx: click.Context, json_output: bool, backend: str, data_dir: str | None, profile_dir: str | None, executable: str | None) -> int:
-    """Agent-native Zotero CLI using SQLite, connector, and Local API backends."""
+    """Agent-native Zotero CLI using live Zotero APIs with an offline SQLite backend."""
     ctx.ensure_object(dict)
     cli_config = RootCliConfig(
         backend=backend,
@@ -1023,7 +1023,7 @@ def item_list(ctx: click.Context, limit: int, trash: str) -> int:
 @click.argument("query")
 @click.option("--collection", "collection_ref", default=None, help="Collection ID or key scope.")
 @click.option("--limit", default=20, show_default=True, type=int)
-@click.option("--exact-title", is_flag=True, help="Use exact title matching via SQLite.")
+@click.option("--exact-title", is_flag=True, help="Use exact title matching.")
 @click.option(
     "--scope",
     "search_scope",
@@ -1257,7 +1257,10 @@ def item_similar_command(ctx: click.Context, item_key: str, top_k: int, min_scor
 def item_build_index_command(ctx: click.Context) -> int:
     """Build the semantic search vector index from your Zotero library."""
     runtime = current_runtime(ctx)
-    result = semantic.build_index(str(runtime.environment.sqlite_path))
+    result = semantic.build_index(
+        str(runtime.environment.sqlite_path),
+        items=catalog.list_items(runtime, session=current_session()),
+    )
     return emit_js(ctx, result)
 
 
@@ -1520,7 +1523,7 @@ def item_erase_command(ctx: click.Context, item_key: str, confirm: bool) -> int:
 @click.option("--limit", default=50, show_default=True, type=int, help="Maximum number of duplicate groups/items.")
 @click.pass_context
 def item_duplicates_command(ctx: click.Context, by: str, limit: int) -> int:
-    """Find duplicate items (DOI/title via SQLite, or Zotero native detector)."""
+    """Find duplicate items by DOI/title, or with Zotero's native detector."""
     from cli_anything.zotero.core import hygiene
     from cli_anything.zotero.core.results import exit_code_for
 

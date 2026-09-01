@@ -101,6 +101,7 @@ class CliEntrypointTests(unittest.TestCase):
 
         root_args = [
             "--json",
+            "--backend", "sqlite",
             "--data-dir", str(self.env_paths["data_dir"]),
             "--profile-dir", str(self.env_paths["profile_dir"]),
             "--executable", str(self.env_paths["executable"]),
@@ -493,7 +494,7 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn("Sample Title", result.stdout)
 
     def test_item_find_and_notes_json(self):
-        with fake_zotero_http_server() as server:
+        with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             result = self.run_cli(
                 ["--json", "item", "find", "Sample", "--collection", "COLLAAAA"],
                 extra_env={"ZOTERO_HTTP_PORT": str(server["port"])},
@@ -510,7 +511,7 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("Example note", result.stdout)
 
-        with fake_zotero_http_server() as server:
+        with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             add_result = self.run_cli(
                 ["--json", "note", "add", "REG12345", "--text", "A new note", "--format", "text"],
                 extra_env={"ZOTERO_HTTP_PORT": str(server["port"])},
@@ -524,7 +525,7 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn('"prompt_context"', result.stdout)
         self.assertIn('"doi_url"', result.stdout)
 
-        with fake_zotero_http_server() as server:
+        with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             analyze_result = self.run_cli(
                 ["--json", "item", "analyze", "REG12345", "--question", "Summarize", "--model", "gpt-test"],
                 extra_env={
@@ -547,7 +548,7 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn('"current_library": 2', result.stdout)
 
     def test_group_library_routes_use_group_scope(self):
-        with fake_zotero_http_server() as server:
+        with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             extra_env = {"ZOTERO_HTTP_PORT": str(server["port"])}
             use_library = self.run_cli(["--json", "session", "use-library", "L2"], extra_env=extra_env)
             self.assertEqual(use_library.returncode, 0, msg=use_library.stderr)
@@ -582,16 +583,15 @@ class CliEntrypointTests(unittest.TestCase):
             self.assertIn("GROUPKEY", search_result.stdout)
 
         get_paths = [entry["path"] for entry in server["calls"] if entry["method"] == "GET"]
-        self.assertTrue(any("/api/groups/42/collections/GCOLLAAA/items/top" in path for path in get_paths))
         self.assertTrue(any("/api/groups/42/items/GROUPKEY?format=ris" in path for path in get_paths))
         self.assertTrue(any("/api/groups/42/items/GROUPKEY?format=json&include=citation" in path for path in get_paths))
         self.assertTrue(any("/api/groups/42/items/GROUPKEY?format=json&include=bib" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/42/searches/GSEARCHKEY/items?format=json" in path for path in get_paths))
+        self.assertTrue(any(entry["method"] == "POST" and entry["path"].startswith("/cli-bridge/eval") for entry in server["calls"]))
 
     def test_import_file_subprocess(self):
         import_path = Path(self.tmpdir.name) / "sample.ris"
         import_path.write_text("TY  - JOUR\nTI  - Imported Sample\nER  - \n", encoding="utf-8")
-        with fake_zotero_http_server() as server:
+        with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             result = self.run_cli(
                 ["--json", "import", "file", str(import_path), "--collection", "COLLAAAA", "--tag", "alpha"],
                 extra_env={"ZOTERO_HTTP_PORT": str(server["port"])},
@@ -603,7 +603,7 @@ class CliEntrypointTests(unittest.TestCase):
     def test_import_json_subprocess(self):
         import_path = Path(self.tmpdir.name) / "items.json"
         import_path.write_text('[{"itemType": "journalArticle", "title": "Imported JSON"}]', encoding="utf-8")
-        with fake_zotero_http_server() as server:
+        with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             result = self.run_cli(
                 ["--json", "import", "json", str(import_path), "--collection", "COLLAAAA", "--tag", "beta"],
                 extra_env={"ZOTERO_HTTP_PORT": str(server["port"])},

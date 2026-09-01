@@ -337,6 +337,168 @@ class JSBridgeClient:
             }
         return _execute_http(code, port=self.port, timeout=max(wait_seconds, 10))
 
+    def catalog_read(self, operation: str, **params: Any) -> dict:
+        """Read live Zotero catalog data without opening zotero.sqlite externally."""
+        js = "var input = " + _js({"operation": operation, **params}) + "; " + r"""
+            function effectiveDeleted(i) {
+                var p = i && i.parentItemID ? Zotero.Items.get(i.parentItemID) : null;
+                var gp = p && p.parentItemID ? Zotero.Items.get(p.parentItemID) : null;
+                return !!(i && (i.deleted || (p && p.deleted) || (gp && gp.deleted)));
+            }
+            function visible(i) {
+                var deleted = effectiveDeleted(i);
+                return input.trash === 'include' || (input.trash === 'only' ? deleted : !deleted);
+            }
+            async function itemRow(i) {
+                var data = i.toJSON();
+                var p = i.parentItemID ? Zotero.Items.get(i.parentItemID) : null;
+                var gp = p && p.parentItemID ? Zotero.Items.get(p.parentItemID) : null;
+                var path = null;
+                if (i.isAttachment()) {
+                    try { path = await i.getFilePathAsync(); } catch (e) {}
+                }
+                var collections = (i.getCollections ? i.getCollections() : []).map(id => {
+                    var c = Zotero.Collections.get(id);
+                    return c ? {collectionID:c.id, key:c.key, collectionName:c.name, name:c.name} : {collectionID:id};
+                });
+                var hasPdf = i.isRegularItem() && i.getAttachments(true).some(id => {
+                    var a = Zotero.Items.get(id);
+                    return a && !effectiveDeleted(a) && a.attachmentContentType === 'application/pdf';
+                });
+                var hasTrashedPdf = i.isRegularItem() && i.getAttachments(true).some(id => {
+                    var a = Zotero.Items.get(id);
+                    return a && effectiveDeleted(a) && a.attachmentContentType === 'application/pdf';
+                });
+                var noteContent = i.isNote() ? i.getNote() : null;
+                var noteText = noteContent ? noteContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : null;
+                return Object.assign({}, data, {
+                    itemID:i.id, key:i.key, libraryID:i.libraryID, itemTypeID:i.itemTypeID,
+                    typeName:data.itemType, title:i.getField('title') || '', DOI:i.getField('DOI') || '',
+                    date:i.getField('date') || '', dateAdded:i.dateAdded, dateModified:i.dateModified,
+                    fields:data, creators:data.creators || [],
+                    tags:(data.tags || []).map(t => ({name:t.tag || t.name || String(t), type:t.type || 0})),
+                    collections:collections, parentItemID:i.parentItemID || null, parentKey:p ? p.key : null,
+                    isAttachment:i.isAttachment(), isNote:i.isNote(), isAnnotation:i.isAnnotation(),
+                    deleted:!!i.deleted, dateDeleted:null,
+                    ancestorDeleted:!!((p && p.deleted) || (gp && gp.deleted)),
+                    effectiveDeleted:effectiveDeleted(i), hasPdf:hasPdf, hasTrashedPdf:hasTrashedPdf,
+                    contentType:i.isAttachment() ? i.attachmentContentType : null,
+                    attachmentPath:i.isAttachment() ? i.attachmentPath : null,
+                    resolvedPath:path, linkMode:i.isAttachment() ? i.attachmentLinkMode : null,
+                    noteContent:noteContent, noteText:noteText, notePreview:noteText ? noteText.substring(0, 240) : null
+                });
+            }
+            async function itemRows(items) {
+                var rows = [];
+                for (var i of items.filter(Boolean)) if (visible(i)) rows.push(await itemRow(i));
+                return rows;
+            }
+            function resolveItem(ref, libraryID) {
+                if (ref === null || ref === undefined) return null;
+                var item = /^\d+$/.test(String(ref)) ? Zotero.Items.get(Number(ref))
+                    : Zotero.Items.getByLibraryAndKey(libraryID, String(ref));
+                return item && item.libraryID === libraryID ? item : null;
+            }
+            function resolveCollection(ref, libraryID) {
+                if (ref === null || ref === undefined) return null;
+                var col = /^\d+$/.test(String(ref)) ? Zotero.Collections.get(Number(ref))
+                    : Zotero.Collections.getByLibraryAndKey(libraryID, String(ref));
+                return col && col.libraryID === libraryID ? col : null;
+            }
+            if (input.operation === 'libraries') {
+                return Zotero.Libraries.getAll().map(l => ({
+                    libraryID:l.libraryID, type:l.libraryType, name:l.name, editable:!!l.editable,
+                    filesEditable:!!l.filesEditable, version:l.libraryVersion, lastSync:l.lastSync,
+                    groupID:l.libraryType === 'group' ? Zotero.Groups.getGroupIDFromLibraryID(l.libraryID) : null
+                }));
+            }
+            if (input.operation === 'collections') {
+                var cols = Zotero.Collections.getByLibrary(input.libraryID, true, true);
+                var rows = cols.map(c => {
+                    var items = c.getChildItems(true, true).map(id => Zotero.Items.get(id)).filter(Boolean);
+                    var active = items.filter(i => !effectiveDeleted(i)).length;
+                    var trashed = items.length - active;
+                    return {collectionID:c.id, key:c.key, collectionName:c.name, name:c.name,
+                        parentCollectionID:c.parentID || null, parentKey:c.parentKey || null,
+                        libraryID:c.libraryID, version:c.version, deleted:!!c.deleted,
+                        activeItemCount:active, trashedItemCount:trashed,
+                        itemCount:input.trash === 'include' ? items.length : input.trash === 'only' ? trashed : active};
+                });
+                if (input.ref !== undefined && input.ref !== null) {
+                    var col = resolveCollection(input.ref, input.libraryID);
+                    return col ? rows.find(r => r.collectionID === col.id) || null : null;
+                }
+                if (input.query) rows = rows.filter(r => r.collectionName.toLowerCase().includes(String(input.query).toLowerCase()));
+                return rows.slice(0, input.limit || rows.length);
+            }
+            if (input.operation === 'items') {
+                var items;
+                if (input.ref !== undefined && input.ref !== null) {
+                    var item = resolveItem(input.ref, input.libraryID);
+                    return item && visible(item) ? await itemRow(item) : null;
+                }
+                if (input.parentRef !== undefined && input.parentRef !== null) {
+                    var parent = resolveItem(input.parentRef, input.libraryID);
+                    if (!parent) return [];
+                    var ids = parent.isAttachment() ? parent.getAnnotations(true).map(a => a.id)
+                        : parent.getNotes(true).concat(parent.getAttachments(true));
+                    items = ids.map(id => Zotero.Items.get(id));
+                } else if (input.collectionRef !== undefined && input.collectionRef !== null) {
+                    var collection = resolveCollection(input.collectionRef, input.libraryID);
+                    if (!collection) return [];
+                    items = collection.getChildItems(true, true).map(id => Zotero.Items.get(id));
+                } else {
+                    items = await Zotero.Items.getAll(input.libraryID, false, true, false);
+                }
+                if (input.tag) {
+                    var tagName = /^\d+$/.test(String(input.tag)) ? Zotero.Tags.getName(Number(input.tag)) : String(input.tag);
+                    items = items.filter(i => i.hasTag(tagName));
+                }
+                if (input.query) {
+                    var q = String(input.query).toLowerCase();
+                    items = items.filter(i => {
+                        var title = (i.getField('title') || '').toLowerCase();
+                        if (input.exact) return title === q;
+                        if (input.searchScope === 'fields' || input.searchScope === 'everything') {
+                            return JSON.stringify(i.toJSON()).toLowerCase().includes(q);
+                        }
+                        var creators = (i.getCreators ? i.getCreators() : []).map(c =>
+                            [c.firstName, c.lastName, c.name].filter(Boolean).join(' ')).join(' ');
+                        return [title, creators, i.getField('date') || ''].join(' ').toLowerCase().includes(q);
+                    });
+                }
+                var rows = await itemRows(items);
+                return rows.slice(0, input.limit || rows.length);
+            }
+            if (input.operation === 'searches') {
+                var searches = Zotero.Searches.getByLibrary(input.libraryID).map(s => ({
+                    savedSearchID:s.id, key:s.key, savedSearchName:s.name, name:s.name,
+                    libraryID:s.libraryID, version:s.version, deleted:!!s.deleted,
+                    conditions:Object.values(s.getConditions())
+                }));
+                if (input.ref === undefined || input.ref === null) return searches;
+                var search = /^\d+$/.test(String(input.ref)) ? Zotero.Searches.get(Number(input.ref))
+                    : Zotero.Searches.getByLibraryAndKey(input.libraryID, String(input.ref));
+                return search ? searches.find(s => s.savedSearchID === search.id) || null : null;
+            }
+            if (input.operation === 'search_items') {
+                var search = /^\d+$/.test(String(input.ref)) ? Zotero.Searches.get(Number(input.ref))
+                    : Zotero.Searches.getByLibraryAndKey(input.libraryID, String(input.ref));
+                if (!search) return null;
+                return await itemRows((await search.search()).map(id => Zotero.Items.get(id)));
+            }
+            if (input.operation === 'tags') {
+                var items = await Zotero.Items.getAll(input.libraryID, false, true, false);
+                var counts = new Map();
+                for (var item of items.filter(visible)) for (var tag of item.getTags()) {
+                    var name = tag.tag || String(tag); counts.set(name, (counts.get(name) || 0) + 1);
+                }
+                return [...counts].sort((a,b) => Zotero.localeCompare(a[0], b[0])).map(([name,count]) => ({name:name, itemCount:count}));
+            }
+            return {ok:false, code:'UNSUPPORTED_READ', error:'Unsupported catalog operation: ' + input.operation};
+        """
+        return self.execute_js(js, wait_seconds=20)
+
     # ── Item operations ───────────────────────────────────────────
 
     def attach_pdf(self, item_key: str, pdf_path: str, *, library_id: int = 1) -> dict:

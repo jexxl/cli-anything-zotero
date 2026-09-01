@@ -9,6 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from cli_anything.zotero.utils import zotero_sqlite
+
 
 def sample_pdf_bytes(label: str = "sample") -> bytes:
     body = f"""%PDF-1.4
@@ -301,6 +303,74 @@ def fake_zotero_http_server(
         conn = sqlite3.connect(sqlite_file)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def catalog_read(input_data: dict[str, object]):
+        if sqlite_file is None:
+            return None
+        operation = input_data.get("operation")
+        library_id = int(input_data.get("libraryID") or 1)
+        trash = str(input_data.get("trash") or "exclude")
+        if operation == "libraries":
+            return zotero_sqlite.fetch_libraries(sqlite_file)
+        if operation == "collections":
+            ref = input_data.get("ref")
+            if ref is not None:
+                return zotero_sqlite.resolve_collection(sqlite_file, ref, library_id=library_id, trash=trash)
+            rows = zotero_sqlite.fetch_collections(sqlite_file, library_id=library_id, trash=trash)
+            query = str(input_data.get("query") or "").lower()
+            if query:
+                rows = [row for row in rows if query in str(row.get("collectionName") or "").lower()]
+            return rows[: int(input_data.get("limit") or len(rows))]
+        if operation == "items":
+            if input_data.get("ref") is not None:
+                return zotero_sqlite.resolve_item(sqlite_file, input_data["ref"], library_id=library_id, trash=trash)
+            if input_data.get("parentRef") is not None:
+                parent = zotero_sqlite.resolve_item(sqlite_file, input_data["parentRef"], library_id=library_id, trash="include")
+                return zotero_sqlite.fetch_item_children(sqlite_file, parent["itemID"], trash=trash) if parent else []
+            if input_data.get("tag") is not None:
+                return zotero_sqlite.fetch_tag_items(sqlite_file, input_data["tag"], library_id=library_id, trash=trash)
+            collection_id = None
+            if input_data.get("collectionRef") is not None:
+                collection = zotero_sqlite.resolve_collection(sqlite_file, input_data["collectionRef"], library_id=library_id, trash=trash)
+                if not collection:
+                    return []
+                collection_id = int(collection["collectionID"])
+            if input_data.get("query"):
+                return zotero_sqlite.find_items_by_title(
+                    sqlite_file,
+                    str(input_data["query"]),
+                    library_id=library_id,
+                    collection_id=collection_id,
+                    limit=int(input_data.get("limit") or 20),
+                    exact_title=bool(input_data.get("exact")),
+                    trash=trash,
+                )
+            return zotero_sqlite.fetch_items(
+                sqlite_file,
+                library_id=library_id,
+                collection_id=collection_id,
+                limit=int(input_data["limit"]) if input_data.get("limit") else None,
+                trash=trash,
+            )
+        if operation == "searches":
+            if input_data.get("ref") is not None:
+                return zotero_sqlite.resolve_saved_search(sqlite_file, input_data["ref"], library_id=library_id)
+            return zotero_sqlite.fetch_saved_searches(sqlite_file, library_id=library_id)
+        if operation == "search_items":
+            search = zotero_sqlite.resolve_saved_search(sqlite_file, input_data.get("ref"), library_id=library_id)
+            if not search:
+                return []
+            condition = next((row for row in search.get("conditions", []) if row.get("condition") == "title"), None)
+            return zotero_sqlite.find_items_by_title(
+                sqlite_file,
+                str((condition or {}).get("value") or ""),
+                library_id=library_id,
+                limit=100,
+                trash=trash,
+            )
+        if operation == "tags":
+            return zotero_sqlite.fetch_tags(sqlite_file, library_id=library_id, trash=trash)
+        return None
 
     def create_top_level_item(
         item_payload: dict[str, object],
@@ -677,6 +747,11 @@ def fake_zotero_http_server(
             if self.path.startswith("/cli-bridge/eval"):
                 # Fake JS Bridge: parse the JS code and return a mock response
                 js_code = decoded_body
+                input_match = re.search(r"var input = (\{.*?\});", js_code)
+                if input_match:
+                    payload = catalog_read(json.loads(input_match.group(1)))
+                    self._json_response(200, json.loads(json.dumps(payload, default=str)))
+                    return
                 # For note creation, return a fake success response
                 if "saveTx" in js_code and "setNote" in js_code:
                     self._json_response(200, {"key": "MOCKNOTE", "itemID": 99999})

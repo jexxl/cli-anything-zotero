@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from cli_anything.zotero.core import catalog
 from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.utils import zotero_http, zotero_sqlite
 
@@ -56,11 +57,9 @@ def _read_json_payload(path: Path, *, label: str) -> Any:
 
 
 def _default_user_library_target(runtime: RuntimeContext) -> str:
-    sqlite_path = runtime.environment.sqlite_path
-    if sqlite_path.exists():
-        library_id = zotero_sqlite.default_library_id(sqlite_path)
-        if library_id is not None:
-            return f"L{library_id}"
+    library = next((row for row in catalog.list_libraries(runtime) if row.get("type") == "user"), None)
+    if library:
+        return f"L{library['libraryID']}"
     return "L1"
 
 
@@ -79,13 +78,11 @@ def _resolve_target(runtime: RuntimeContext, collection_ref: str | None, session
         if _TREE_VIEW_ID_RE.match(collection_ref):
             kind = "library" if collection_ref.startswith("L") else "collection"
             return {"treeViewID": collection_ref, "source": "explicit", "kind": kind}
-        collection = zotero_sqlite.resolve_collection(
-            runtime.environment.sqlite_path,
+        collection = catalog.get_collection(
+            runtime,
             collection_ref,
-            library_id=session_library_id,
+            session={"current_library": session_library_id} if session_library_id is not None else None,
         )
-        if not collection:
-            raise RuntimeError(f"Collection not found: {collection_ref}")
         return {
             "treeViewID": f"C{collection['collectionID']}",
             "source": "explicit",
@@ -101,11 +98,14 @@ def _resolve_target(runtime: RuntimeContext, collection_ref: str | None, session
         if _TREE_VIEW_ID_RE.match(str(current_collection)):
             kind = "library" if str(current_collection).startswith("L") else "collection"
             return {"treeViewID": str(current_collection), "source": "session", "kind": kind}
-        collection = zotero_sqlite.resolve_collection(
-            runtime.environment.sqlite_path,
-            current_collection,
-            library_id=session_library_id,
-        )
+        try:
+            collection = catalog.get_collection(
+                runtime,
+                current_collection,
+                session={"current_library": session_library_id} if session_library_id is not None else None,
+            )
+        except RuntimeError:
+            collection = None
         if collection:
             return {
                 "treeViewID": f"C{collection['collectionID']}",

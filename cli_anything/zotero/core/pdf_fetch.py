@@ -19,9 +19,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from cli_anything.zotero.core import catalog
 from cli_anything.zotero.core.imports import normalize_doi
 from cli_anything.zotero.core.results import result_payload
-from cli_anything.zotero.utils import zotero_sqlite
 
 _ARXIV_RE = re.compile(r"(?:arxiv(?:\.org)?/(?:abs|pdf)/|arxiv:)?(\d{4}\.\d{4,5})(v\d+)?", re.I)
 _DEFAULT_SOURCES = ("zotero", "unpaywall", "epmc", "biorxiv", "arxiv")
@@ -227,12 +227,10 @@ def cascade_download_pdf(
 
 
 def item_has_pdf(runtime: Any, item_key: str, *, library_id: int = 1) -> bool:
-    item = zotero_sqlite.resolve_item(runtime.environment.sqlite_path, item_key, library_id=library_id)
-    if not item:
+    try:
+        item = catalog.get_item(runtime, item_key, session={"current_library": library_id})
+    except RuntimeError:
         return False
-    if item.get("hasPdf"):
-        return True
-    # resolve_item with include_related may not set hasPdf on older paths
     return bool(item.get("hasPdf"))
 
 
@@ -249,9 +247,9 @@ def fetch_pdf_for_item(
 ) -> dict[str, Any]:
     """Find/attach a PDF for one item using Zotero + OA cascade."""
     sources = sources or list(_DEFAULT_SOURCES)
-    sqlite_path = runtime.environment.sqlite_path
-    item = zotero_sqlite.resolve_item(sqlite_path, item_key, library_id=library_id)
-    if not item:
+    try:
+        item = catalog.get_item(runtime, item_key, session={"current_library": library_id})
+    except RuntimeError:
         return result_payload(
             action="item_fetch_pdf",
             ok=False,
@@ -261,17 +259,8 @@ def fetch_pdf_for_item(
             error=f"Item not found: {item_key}",
         )
 
-    # Refresh hasPdf via fields if needed
     has_pdf = bool(item.get("hasPdf"))
     doi = (item.get("DOI") or (item.get("fields") or {}).get("DOI") or "").strip()
-    if not doi and item.get("fields"):
-        doi = (item["fields"].get("DOI") or "").strip()
-    if not doi:
-        # cheap field fetch
-        full = zotero_sqlite.resolve_item(sqlite_path, item_key, library_id=library_id)
-        # resolve without include_related still has DOI from base select after our 1.2 change
-        doi = (full or {}).get("DOI") or ""
-        has_pdf = bool((full or {}).get("hasPdf"))
 
     if has_pdf and not force:
         return result_payload(

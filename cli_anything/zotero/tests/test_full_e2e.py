@@ -11,9 +11,9 @@ import unittest
 import uuid
 from pathlib import Path
 
-from cli_anything.zotero.core import discovery
+from cli_anything.zotero.core import catalog, discovery
 from cli_anything.zotero.tests._helpers import sample_pdf_bytes
-from cli_anything.zotero.utils import zotero_paths, zotero_sqlite
+from cli_anything.zotero.utils import zotero_paths
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -44,12 +44,13 @@ def uses_module_fallback(cli_base: list[str]) -> bool:
 
 ENVIRONMENT = zotero_paths.build_environment()
 HAS_LOCAL_DATA = ENVIRONMENT.sqlite_exists
+RUNTIME = discovery.build_runtime_context()
 
 
 def choose_regular_item() -> dict | None:
     if not HAS_LOCAL_DATA:
         return None
-    items = zotero_sqlite.fetch_items(ENVIRONMENT.sqlite_path, library_id=zotero_sqlite.default_library_id(ENVIRONMENT.sqlite_path), limit=50)
+    items = catalog.list_items(RUNTIME, limit=50)
     for item in items:
         if item["typeName"] not in {"attachment", "note"} and item.get("title"):
             return item
@@ -59,12 +60,11 @@ def choose_regular_item() -> dict | None:
 def choose_item_with_attachment() -> dict | None:
     if not HAS_LOCAL_DATA:
         return None
-    library_id = zotero_sqlite.default_library_id(ENVIRONMENT.sqlite_path)
-    items = zotero_sqlite.fetch_items(ENVIRONMENT.sqlite_path, library_id=library_id, limit=100)
+    items = catalog.list_items(RUNTIME, limit=100)
     for item in items:
         if item["typeName"] in {"attachment", "note", "annotation"}:
             continue
-        attachments = zotero_sqlite.fetch_item_attachments(ENVIRONMENT.sqlite_path, item["itemID"])
+        attachments = catalog.item_attachments(RUNTIME, item["key"])
         if attachments:
             return item
     return None
@@ -73,12 +73,11 @@ def choose_item_with_attachment() -> dict | None:
 def choose_item_with_note() -> dict | None:
     if not HAS_LOCAL_DATA:
         return None
-    library_id = zotero_sqlite.default_library_id(ENVIRONMENT.sqlite_path)
-    items = zotero_sqlite.fetch_items(ENVIRONMENT.sqlite_path, library_id=library_id, limit=100)
+    items = catalog.list_items(RUNTIME, limit=100)
     for item in items:
         if item["typeName"] in {"attachment", "note", "annotation"}:
             continue
-        notes = zotero_sqlite.fetch_item_notes(ENVIRONMENT.sqlite_path, item["itemID"])
+        notes = catalog.item_notes(RUNTIME, item["key"])
         if notes:
             return item
     return None
@@ -92,20 +91,20 @@ NOTE_SAMPLE_ITEM = choose_item_with_note()
 def choose_collection() -> dict | None:
     if not HAS_LOCAL_DATA:
         return None
-    collections = zotero_sqlite.fetch_collections(ENVIRONMENT.sqlite_path, library_id=zotero_sqlite.default_library_id(ENVIRONMENT.sqlite_path))
+    collections = catalog.list_collections(RUNTIME)
     return collections[0] if collections else None
 
 
 def choose_tag_name() -> str | None:
     if not HAS_LOCAL_DATA:
         return None
-    tags = zotero_sqlite.fetch_tags(ENVIRONMENT.sqlite_path, library_id=zotero_sqlite.default_library_id(ENVIRONMENT.sqlite_path))
+    tags = catalog.list_tags(RUNTIME)
     return tags[0]["name"] if tags else None
 
 
 SAMPLE_COLLECTION = choose_collection()
 SAMPLE_TAG = choose_tag_name()
-SEARCHES = zotero_sqlite.fetch_saved_searches(ENVIRONMENT.sqlite_path, library_id=zotero_sqlite.default_library_id(ENVIRONMENT.sqlite_path)) if HAS_LOCAL_DATA else []
+SEARCHES = catalog.list_searches(RUNTIME) if HAS_LOCAL_DATA else []
 SAMPLE_SEARCH = SEARCHES[0] if SEARCHES else None
 
 
@@ -169,7 +168,7 @@ class ZoteroFullE2E(unittest.TestCase):
     @unittest.skipUnless(SAMPLE_ITEM is not None, "No regular Zotero item found")
     def test_item_find_and_context_commands(self):
         assert SAMPLE_ITEM is not None
-        title = zotero_sqlite.resolve_item(ENVIRONMENT.sqlite_path, SAMPLE_ITEM["itemID"])["title"]
+        title = SAMPLE_ITEM["title"]
         query = title.split()[0]
 
         item_find = self.run_cli(["--json", "item", "find", query, "--limit", "5"])

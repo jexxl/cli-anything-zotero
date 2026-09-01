@@ -7,6 +7,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from cli_anything.zotero.core import catalog
 from cli_anything.zotero.core.results import result_payload
 from cli_anything.zotero.utils import zotero_sqlite
 
@@ -53,7 +54,7 @@ def find_duplicates(
             message="Use bridge Zotero.Duplicates via item duplicates --by zotero",
         )
 
-    items = zotero_sqlite.fetch_items(runtime.environment.sqlite_path, library_id=library_id)
+    items = catalog.list_items(runtime, session={"current_library": library_id})
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in items:
         if item.get("isAttachment") or item.get("isNote") or item.get("isAnnotation"):
@@ -305,7 +306,7 @@ def preview_merge(
 ) -> dict[str, Any]:
     """Return a detailed merge preview without modifying the library.
 
-    Prefers JS bridge; falls back to SQLite when bridge is unavailable and runtime is provided.
+    Prefers JS bridge; falls back to SQLite only in offline mode.
     """
     merge_keys = [k for k in merge_keys if k and k != keep_key]
     if not keep_key or not merge_keys:
@@ -361,7 +362,11 @@ def preview_merge(
         bridge_error = str(exc)
 
     # SQLite offline fallback
-    if runtime is not None and getattr(runtime, "environment", None) is not None:
+    if (
+        runtime is not None
+        and getattr(runtime, "environment", None) is not None
+        and (getattr(runtime, "backend", "auto") == "sqlite" or not getattr(runtime, "connector_available", False))
+    ):
         keep_sum = _sqlite_summarize_item(runtime, keep_key, library_id=library_id)
         if not keep_sum:
             return result_payload(
