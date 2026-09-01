@@ -24,43 +24,6 @@ except Exception:  # pragma: no cover - platform-specific import guard
 CONTEXT_SETTINGS = {"ignore_unknown_options": False}
 
 
-def _format_params(cmd: click.Command) -> str:
-    """Format a command's parameters as a compact string for help display."""
-    params = []
-    for p in cmd.params:
-        if isinstance(p, click.Argument):
-            params.append(p.human_readable_name)
-        elif not p.hidden and p.name != "help":
-            opt_str = "/".join(p.opts)
-            if p.is_flag:
-                params.append(f"[{opt_str}]")
-            else:
-                params.append(f"[{opt_str} <{p.type.name}>]")
-    return " ".join(params)
-
-
-def _format_help_all(group: click.Group, ctx: click.Context, prefix: str = "", depth: int = 0) -> str:
-    """Recursively format help for all commands in a Click group."""
-    lines: list[str] = []
-    indent = "  " * (depth + 1)
-    for name in sorted(group.list_commands(ctx)):
-        cmd = group.get_command(ctx, name)
-        if cmd is None:
-            continue
-        full_name = f"{prefix} {name}".strip()
-        help_text = cmd.get_short_help_str(limit=80)
-        if isinstance(cmd, click.Group):
-            lines.append(f"\n{indent}{full_name}")
-            lines.append(f"{indent}  {help_text}")
-            sub_ctx = click.Context(cmd, info_name=name, parent=ctx)
-            lines.append(_format_help_all(cmd, sub_ctx, prefix=full_name, depth=depth + 1))
-        else:
-            param_str = _format_params(cmd)
-            lines.append(f"{indent}{full_name} {param_str}")
-            lines.append(f"{indent}  {help_text}")
-    return "\n".join(lines)
-
-
 def _propagate_json_flag(ctx: click.Context, args: list[str]) -> list[str]:
     """Extract ``--json`` from *args* and bubble it up to the root context.
 
@@ -105,31 +68,6 @@ class _JsonAwareGroup(click.Group):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         args = _propagate_json_flag(ctx, args)
         return super().parse_args(ctx, args)
-
-    def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
-        """Override help to show all commands recursively for the root group."""
-        if ctx.parent is not None:
-            return super().format_help(ctx, formatter)
-        self.format_usage(ctx, formatter)
-        formatter.write("\n")
-        if self.help:
-            formatter.write_paragraph()
-            with formatter.indentation():
-                formatter.write(self.help)
-            formatter.write("\n")
-        opts = []
-        for p in self.params:
-            rv = p.get_help_record(ctx)
-            if rv is not None:
-                opts.append(rv)
-        if opts:
-            with formatter.section("Global Options"):
-                formatter.write_dl(opts)
-        formatter.write("\n")
-        formatter.write("All commands:\n")
-        formatter.write(_format_help_all(self, ctx))
-        formatter.write("\n")
-
 
 class _JsonAwareCommand(click.Command):
     """A Click Command that accepts ``--json`` and propagates it to the root context."""
@@ -406,7 +344,13 @@ def _import_exit_code(payload: dict[str, Any]) -> int:
     cls=_JsonAwareGroup,
 )
 @click.option("--json", "json_output", is_flag=True, help="Emit machine-readable JSON.")
-@click.option("--backend", type=click.Choice(["auto", "sqlite", "api"]), default="auto", show_default=True)
+@click.option(
+    "--backend",
+    type=click.Choice(["auto", "sqlite", "api"]),
+    default="auto",
+    show_default=True,
+    help="Data backend: auto prefers the live API and falls back to SQLite.",
+)
 @click.option("--data-dir", default=None, help="Explicit Zotero data directory.")
 @click.option("--profile-dir", default=None, help="Explicit Zotero profile directory.")
 @click.option("--executable", default=None, help="Explicit Zotero executable path.")
@@ -443,6 +387,7 @@ def library() -> None:
 @library.command("list")
 @click.pass_context
 def library_list(ctx: click.Context) -> int:
+    """List available Zotero libraries."""
     runtime = current_runtime(ctx)
     emit(ctx, catalog.list_libraries(runtime))
     return 0
@@ -456,6 +401,7 @@ def app() -> None:
 @app.command("status")
 @click.pass_context
 def app_status(ctx: click.Context) -> int:
+    """Show resolved Zotero paths and API availability."""
     runtime = current_runtime(ctx)
     emit(ctx, runtime.to_status_payload())
     return 0
@@ -464,6 +410,7 @@ def app_status(ctx: click.Context) -> int:
 @app.command("version")
 @click.pass_context
 def app_version(ctx: click.Context) -> int:
+    """Show CLI and detected Zotero versions."""
     runtime = current_runtime(ctx)
     payload = {"package_version": __version__, "zotero_version": runtime.environment.version}
     emit(ctx, payload if root_json_output(ctx) else runtime.environment.version)
@@ -471,9 +418,10 @@ def app_version(ctx: click.Context) -> int:
 
 
 @app.command("launch")
-@click.option("--wait-timeout", default=30, show_default=True, type=int)
+@click.option("--wait-timeout", default=30, show_default=True, type=int, help="Seconds to wait for Zotero to start.")
 @click.pass_context
 def app_launch(ctx: click.Context, wait_timeout: int) -> int:
+    """Launch Zotero and wait for it to become available."""
     runtime = current_runtime(ctx)
     payload = discovery.launch_zotero(runtime, wait_timeout=wait_timeout)
     ctx.find_root().obj["runtime"] = None
@@ -483,10 +431,11 @@ def app_launch(ctx: click.Context, wait_timeout: int) -> int:
 
 @app.command("enable-local-api")
 @click.option("--launch", "launch_after_enable", is_flag=True, help="Launch Zotero and verify connector + Local API after enabling.")
-@click.option("--wait-timeout", default=30, show_default=True, type=int)
+@click.option("--wait-timeout", default=30, show_default=True, type=int, help="Seconds to wait after launching Zotero.")
 @click.pass_context
 @_audited_write("app_enable_local_api")
 def app_enable_local_api(ctx: click.Context, launch_after_enable: bool, wait_timeout: int) -> int:
+    """Enable Zotero's local HTTP API in the active profile."""
     payload = imports.enable_local_api(current_runtime(ctx), launch=launch_after_enable, wait_timeout=wait_timeout)
     ctx.find_root().obj["runtime"] = None
     emit(ctx, payload)
@@ -496,6 +445,7 @@ def app_enable_local_api(ctx: click.Context, launch_after_enable: bool, wait_tim
 @app.command("ping")
 @click.pass_context
 def app_ping(ctx: click.Context) -> int:
+    """Check whether the Zotero Connector endpoint responds."""
     runtime = current_runtime(ctx)
     if not runtime.connector_available:
         raise click.ClickException(runtime.connector_message)
@@ -586,7 +536,7 @@ def audit_path_command(ctx: click.Context) -> int:
 
 
 @audit_group.command("tail")
-@click.option("--limit", default=20, show_default=True, type=int)
+@click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of recent entries.")
 @click.pass_context
 def audit_tail_command(ctx: click.Context, limit: int) -> int:
     """Show the latest audit log entries."""
@@ -771,16 +721,18 @@ _trash_option = click.option(
 @_trash_option
 @click.pass_context
 def collection_list(ctx: click.Context, trash: str) -> int:
+    """List Zotero collections."""
     emit(ctx, catalog.list_collections(current_runtime(ctx), session=current_session(), trash=trash))
     return 0
 
 
 @collection.command("find")
 @click.argument("query")
-@click.option("--limit", default=20, show_default=True, type=int)
+@click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of matches.")
 @_trash_option
 @click.pass_context
 def collection_find_command(ctx: click.Context, query: str, limit: int, trash: str) -> int:
+    """Find collections by name."""
     emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, session=current_session(), trash=trash))
     return 0
 
@@ -789,6 +741,7 @@ def collection_find_command(ctx: click.Context, query: str, limit: int, trash: s
 @_trash_option
 @click.pass_context
 def collection_tree_command(ctx: click.Context, trash: str) -> int:
+    """Show collections as a hierarchy."""
     tree = catalog.collection_tree(current_runtime(ctx), session=current_session(), trash=trash)
     if root_json_output(ctx):
         emit(ctx, tree)
@@ -802,6 +755,7 @@ def collection_tree_command(ctx: click.Context, trash: str) -> int:
 @_trash_option
 @click.pass_context
 def collection_get(ctx: click.Context, ref: str | None, trash: str) -> int:
+    """Get a collection by ID, key, or current session selection."""
     emit(ctx, catalog.get_collection(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -811,6 +765,7 @@ def collection_get(ctx: click.Context, ref: str | None, trash: str) -> int:
 @_trash_option
 @click.pass_context
 def collection_items_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    """List items in a collection."""
     emit(ctx, catalog.collection_items(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -826,6 +781,7 @@ def _persist_selected_collection(selected: dict[str, Any]) -> dict[str, Any]:
 @collection.command("use-selected")
 @click.pass_context
 def collection_use_selected(ctx: click.Context) -> int:
+    """Store the collection currently selected in Zotero."""
     selected = catalog.use_selected_collection(current_runtime(ctx))
     _persist_selected_collection(selected)
     session_mod.append_command_history("collection use-selected")
@@ -843,6 +799,7 @@ def collection_create_command(
     name: str,
     parent_ref: str | None,
 ) -> int:
+    """Create a Zotero collection."""
     result = current_bridge(ctx).create_collection(
         name, parent_key=parent_ref, library_id=session_mod.session_library_id(current_session()),
     )
@@ -892,8 +849,8 @@ def collection_find_pdfs_command(
     help="Comma-separated cascade: zotero,unpaywall,epmc,biorxiv,arxiv",
 )
 @click.option("--limit", default=None, type=int, help="Only process the first N items missing PDFs.")
-@click.option("--zotero-timeout", default=45, show_default=True, type=int)
-@click.option("--download-timeout", default=45, show_default=True, type=int)
+@click.option("--zotero-timeout", default=45, show_default=True, type=int, help="Seconds to wait for each Zotero PDF lookup.")
+@click.option("--download-timeout", default=45, show_default=True, type=int, help="Seconds to wait for each OA download.")
 @click.option("--jsonl-progress", is_flag=True, help="Print one JSON progress object per item to stdout.")
 @click.option("--resume", is_flag=True, help="Skip keys completed in prior --resume runs.")
 @click.option("--reset-resume", is_flag=True, help="Clear resume state for this collection before running.")
@@ -987,7 +944,7 @@ def collection_rename_command(ctx: click.Context, collection_key: str, name: str
 
 @cli.command("js")
 @click.argument("code")
-@click.option("--wait", default=3, help="Seconds to wait for execution.")
+@click.option("--wait", default=3, show_default=True, help="Seconds to wait for execution.")
 @click.pass_context
 @_audited_write("js_execute")
 def js_command(ctx: click.Context, code: str, wait: int) -> int:
@@ -1011,10 +968,11 @@ def item() -> None:
 
 
 @item.command("list")
-@click.option("--limit", default=20, show_default=True, type=int)
+@click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of items.")
 @_trash_option
 @click.pass_context
 def item_list(ctx: click.Context, limit: int, trash: str) -> int:
+    """List Zotero items."""
     emit(ctx, catalog.list_items(current_runtime(ctx), session=current_session(), limit=limit, trash=trash))
     return 0
 
@@ -1022,7 +980,7 @@ def item_list(ctx: click.Context, limit: int, trash: str) -> int:
 @item.command("find")
 @click.argument("query")
 @click.option("--collection", "collection_ref", default=None, help="Collection ID or key scope.")
-@click.option("--limit", default=20, show_default=True, type=int)
+@click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of matches.")
 @click.option("--exact-title", is_flag=True, help="Use exact title matching.")
 @click.option(
     "--scope",
@@ -1043,6 +1001,7 @@ def item_find_command(
     search_scope: str,
     trash: str,
 ) -> int:
+    """Find items by title, creator, year, fields, or full text."""
     emit(
         ctx,
         catalog.find_items(
@@ -1064,6 +1023,7 @@ def item_find_command(
 @_trash_option
 @click.pass_context
 def item_get(ctx: click.Context, ref: str | None, trash: str) -> int:
+    """Get an item by ID, key, or current session selection."""
     emit(ctx, catalog.get_item(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -1073,6 +1033,7 @@ def item_get(ctx: click.Context, ref: str | None, trash: str) -> int:
 @_trash_option
 @click.pass_context
 def item_children_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    """List an item's child notes and attachments."""
     emit(ctx, catalog.item_children(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -1082,6 +1043,7 @@ def item_children_command(ctx: click.Context, ref: str | None, trash: str) -> in
 @_trash_option
 @click.pass_context
 def item_notes_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    """List an item's child notes."""
     emit(ctx, catalog.item_notes(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -1091,6 +1053,7 @@ def item_notes_command(ctx: click.Context, ref: str | None, trash: str) -> int:
 @_trash_option
 @click.pass_context
 def item_attachments_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    """List an item's attachments."""
     emit(ctx, catalog.item_attachments(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -1099,6 +1062,7 @@ def item_attachments_command(ctx: click.Context, ref: str | None, trash: str) ->
 @click.argument("ref", required=False)
 @click.pass_context
 def item_file_command(ctx: click.Context, ref: str | None) -> int:
+    """Resolve the local file path for an item or attachment."""
     emit(ctx, catalog.item_file(current_runtime(ctx), ref, session=current_session()))
     return 0
 
@@ -1131,7 +1095,7 @@ def item_attach_command(ctx: click.Context, item_key: str, pdf_path: str) -> int
 
 @item.command("find-pdf")
 @click.argument("item_key")
-@click.option("--timeout", default=30, help="Seconds to wait for PDF download (default: 30).")
+@click.option("--timeout", default=30, show_default=True, help="Seconds to wait for PDF download.")
 @click.pass_context
 @_audited_write("item_find_pdf")
 def item_find_pdf_command(ctx: click.Context, item_key: str, timeout: int) -> int:
@@ -1182,8 +1146,8 @@ def item_find_pdf_command(ctx: click.Context, item_key: str, timeout: int) -> in
     help="Comma-separated cascade: zotero,unpaywall,epmc,biorxiv,arxiv",
 )
 @click.option("--force", is_flag=True, help="Fetch even if item already has a PDF.")
-@click.option("--zotero-timeout", default=45, show_default=True, type=int)
-@click.option("--download-timeout", default=45, show_default=True, type=int)
+@click.option("--zotero-timeout", default=45, show_default=True, type=int, help="Seconds to wait for Zotero's PDF lookup.")
+@click.option("--download-timeout", default=45, show_default=True, type=int, help="Seconds to wait for each OA download.")
 @click.pass_context
 @_audited_write("item_fetch_pdf")
 def item_fetch_pdf_command(
@@ -1219,7 +1183,7 @@ def item_fetch_pdf_command(
 @item.command("search-annotations")
 @click.argument("query", default="")
 @click.option("--color", "colors", multiple=True, help="Filter by annotation color (repeatable). E.g. yellow, red, #ffd400")
-@click.option("--limit", default=20, help="Max results.")
+@click.option("--limit", default=20, show_default=True, help="Maximum number of results.")
 @_trash_option
 @click.pass_context
 def item_search_annotations_command(ctx: click.Context, query: str, colors: tuple, limit: int, trash: str) -> int:
@@ -1230,9 +1194,9 @@ def item_search_annotations_command(ctx: click.Context, query: str, colors: tupl
 
 @item.command("semantic-search")
 @click.argument("query")
-@click.option("--top-k", default=10, help="Number of results.")
-@click.option("--min-score", default=0.3, help="Minimum similarity score (0-1).")
-@click.option("--language", type=click.Choice(["zh", "en", "all"]), default="all")
+@click.option("--top-k", default=10, show_default=True, help="Number of results.")
+@click.option("--min-score", default=0.3, show_default=True, help="Minimum similarity score (0-1).")
+@click.option("--language", type=click.Choice(["zh", "en", "all"]), default="all", show_default=True, help="Language filter for indexed items.")
 @click.pass_context
 def item_semantic_search_command(ctx: click.Context, query: str, top_k: int, min_score: float, language: str) -> int:
     """Semantic search across Zotero library using local embedding model."""
@@ -1242,8 +1206,8 @@ def item_semantic_search_command(ctx: click.Context, query: str, top_k: int, min
 
 @item.command("similar")
 @click.argument("item_key")
-@click.option("--top-k", default=5, help="Number of similar items.")
-@click.option("--min-score", default=0.5, help="Minimum similarity score (0-1).")
+@click.option("--top-k", default=5, show_default=True, help="Number of similar items.")
+@click.option("--min-score", default=0.5, show_default=True, help="Minimum similarity score (0-1).")
 @click.pass_context
 def item_similar_command(ctx: click.Context, item_key: str, top_k: int, min_score: float) -> int:
     """Find items similar to a given item using embeddings."""
@@ -1267,11 +1231,15 @@ def item_build_index_command(ctx: click.Context) -> int:
 @item.command("update")
 @click.argument("item_key")
 @click.option("--field", "fields", multiple=True, help="Field to update as key=value. Repeatable.")
-@click.option("--type", "item_type", help="Change to another regular Zotero item type (for example, book).")
+@click.option(
+    "--type",
+    "item_type",
+    help="Target regular item type, such as book or journalArticle. May remove incompatible fields.",
+)
 @click.pass_context
 @_audited_write("item_update")
 def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ...], item_type: str | None) -> int:
-    """Update metadata fields on an existing Zotero item (via JS bridge)."""
+    """Update metadata fields or change an existing item's type."""
     fields_dict: dict[str, str] = {}
     for f in fields:
         if "=" not in f:
@@ -1300,9 +1268,16 @@ def item_tag_command(ctx: click.Context, item_key: str, add_tags: tuple[str, ...
 
 @item.command("export")
 @click.argument("ref", required=False)
-@click.option("--format", "fmt", type=click.Choice(list(rendering.SUPPORTED_EXPORT_FORMATS)), required=True)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(list(rendering.SUPPORTED_EXPORT_FORMATS)),
+    required=True,
+    help="Export format.",
+)
 @click.pass_context
 def item_export(ctx: click.Context, ref: str | None, fmt: str) -> int:
+    """Export one item in a supported bibliography format."""
     payload = rendering.export_item(current_runtime(ctx), ref, fmt, session=current_session())
     emit(ctx, payload if root_json_output(ctx) else payload["content"])
     return 0
@@ -1310,11 +1285,12 @@ def item_export(ctx: click.Context, ref: str | None, fmt: str) -> int:
 
 @item.command("citation")
 @click.argument("ref", required=False)
-@click.option("--style", default=None)
-@click.option("--locale", default=None)
-@click.option("--linkwrap", is_flag=True)
+@click.option("--style", default=None, help="CSL style ID or short style name.")
+@click.option("--locale", default=None, help="CSL locale, such as en-US.")
+@click.option("--linkwrap", is_flag=True, help="Wrap supported identifiers in links.")
 @click.pass_context
 def item_citation(ctx: click.Context, ref: str | None, style: str | None, locale: str | None, linkwrap: bool) -> int:
+    """Render an in-text citation for one item."""
     payload = rendering.citation_item(current_runtime(ctx), ref, style=style, locale=locale, linkwrap=linkwrap, session=current_session())
     emit(ctx, payload if root_json_output(ctx) else (payload.get("citation") or ""))
     return 0
@@ -1322,11 +1298,12 @@ def item_citation(ctx: click.Context, ref: str | None, style: str | None, locale
 
 @item.command("bibliography")
 @click.argument("ref", required=False)
-@click.option("--style", default=None)
-@click.option("--locale", default=None)
-@click.option("--linkwrap", is_flag=True)
+@click.option("--style", default=None, help="CSL style ID or short style name.")
+@click.option("--locale", default=None, help="CSL locale, such as en-US.")
+@click.option("--linkwrap", is_flag=True, help="Wrap supported identifiers in links.")
 @click.pass_context
 def item_bibliography(ctx: click.Context, ref: str | None, style: str | None, locale: str | None, linkwrap: bool) -> int:
+    """Render a bibliography entry for one item."""
     payload = rendering.bibliography_item(current_runtime(ctx), ref, style=style, locale=locale, linkwrap=linkwrap, session=current_session())
     emit(ctx, payload if root_json_output(ctx) else (payload.get("bibliography") or ""))
     return 0
@@ -1334,10 +1311,10 @@ def item_bibliography(ctx: click.Context, ref: str | None, style: str | None, lo
 
 @item.command("context")
 @click.argument("ref", required=False)
-@click.option("--include-notes", is_flag=True)
-@click.option("--include-bibtex", is_flag=True)
-@click.option("--include-csljson", is_flag=True)
-@click.option("--include-links", is_flag=True)
+@click.option("--include-notes", is_flag=True, help="Include child-note text.")
+@click.option("--include-bibtex", is_flag=True, help="Include a BibTeX export.")
+@click.option("--include-csljson", is_flag=True, help="Include a CSL-JSON export.")
+@click.option("--include-links", is_flag=True, help="Include DOI, URL, and Zotero links.")
 @click.pass_context
 def item_context_command(
     ctx: click.Context,
@@ -1347,6 +1324,7 @@ def item_context_command(
     include_csljson: bool,
     include_links: bool,
 ) -> int:
+    """Build prompt-ready context for one item."""
     payload = analysis.build_item_context(
         current_runtime(ctx),
         ref,
@@ -1362,11 +1340,11 @@ def item_context_command(
 
 @item.command("analyze")
 @click.argument("ref", required=False)
-@click.option("--question", required=True)
-@click.option("--model", required=True)
-@click.option("--include-notes", is_flag=True)
-@click.option("--include-bibtex", is_flag=True)
-@click.option("--include-csljson", is_flag=True)
+@click.option("--question", required=True, help="Question to answer about the item.")
+@click.option("--model", required=True, help="OpenAI model name.")
+@click.option("--include-notes", is_flag=True, help="Include child-note text in the prompt.")
+@click.option("--include-bibtex", is_flag=True, help="Include a BibTeX export in the prompt.")
+@click.option("--include-csljson", is_flag=True, help="Include a CSL-JSON export in the prompt.")
 @click.pass_context
 def item_analyze_command(
     ctx: click.Context,
@@ -1377,6 +1355,7 @@ def item_analyze_command(
     include_bibtex: bool,
     include_csljson: bool,
 ) -> int:
+    """Answer a question about one item with an OpenAI model."""
     payload = analysis.analyze_item(
         current_runtime(ctx),
         ref,
@@ -1397,6 +1376,7 @@ def item_analyze_command(
 @click.pass_context
 @_audited_write("item_add_to_collection")
 def item_add_to_collection_command(ctx: click.Context, item_ref: str, collection_ref: str) -> int:
+    """Add an item to a collection without removing other memberships."""
     return emit_js(ctx, current_bridge(ctx).add_to_collection(item_ref, collection_ref))
 
 
@@ -1414,6 +1394,7 @@ def item_move_to_collection_command(
     from_refs: tuple[str, ...],
     all_other_collections: bool,
 ) -> int:
+    """Move an item into a collection and optionally remove old memberships."""
     return emit_js(
         ctx,
         current_bridge(ctx).move_to_collection(
@@ -1584,9 +1565,17 @@ def trash() -> None:
 
 
 @trash.command("list")
-@click.option("--type", "item_type", type=click.Choice(["item", "note", "attachment"]), default="item", show_default=True)
+@click.option(
+    "--type",
+    "item_type",
+    type=click.Choice(["item", "note", "attachment"]),
+    default="item",
+    show_default=True,
+    help="Kind of trashed object to list.",
+)
 @click.pass_context
 def trash_list_command(ctx: click.Context, item_type: str) -> int:
+    """List objects in Zotero's trash."""
     return emit_js(
         ctx,
         current_bridge(ctx).list_trash(
@@ -1601,6 +1590,7 @@ def trash_list_command(ctx: click.Context, item_type: str) -> int:
 @click.pass_context
 @_audited_write("trash_empty")
 def trash_empty_command(ctx: click.Context, confirm: bool) -> int:
+    """Permanently erase every object in Zotero's trash."""
     return emit_js(
         ctx,
         current_bridge(ctx).empty_trash(library_id=session_mod.session_library_id(current_session())),
@@ -1615,6 +1605,7 @@ def search() -> None:
 @search.command("list")
 @click.pass_context
 def search_list(ctx: click.Context) -> int:
+    """List saved searches."""
     emit(ctx, catalog.list_searches(current_runtime(ctx), session=current_session()))
     return 0
 
@@ -1623,6 +1614,7 @@ def search_list(ctx: click.Context) -> int:
 @click.argument("ref")
 @click.pass_context
 def search_get(ctx: click.Context, ref: str) -> int:
+    """Get a saved search by ID or key."""
     emit(ctx, catalog.get_search(current_runtime(ctx), ref, session=current_session()))
     return 0
 
@@ -1632,6 +1624,7 @@ def search_get(ctx: click.Context, ref: str) -> int:
 @_trash_option
 @click.pass_context
 def search_items_command(ctx: click.Context, ref: str, trash: str) -> int:
+    """List items matching a saved search."""
     emit(ctx, catalog.search_items(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
@@ -1645,6 +1638,7 @@ def tag() -> None:
 @_trash_option
 @click.pass_context
 def tag_list(ctx: click.Context, trash: str) -> int:
+    """List tags and usage counts."""
     emit(ctx, catalog.list_tags(current_runtime(ctx), session=current_session(), trash=trash))
     return 0
 
@@ -1654,6 +1648,7 @@ def tag_list(ctx: click.Context, trash: str) -> int:
 @_trash_option
 @click.pass_context
 def tag_items_command(ctx: click.Context, tag_ref: str, trash: str) -> int:
+    """List items carrying a tag."""
     emit(ctx, catalog.tag_items(current_runtime(ctx), tag_ref, session=current_session(), trash=trash))
     return 0
 
@@ -1666,6 +1661,7 @@ def style() -> None:
 @style.command("list")
 @click.pass_context
 def style_list(ctx: click.Context) -> int:
+    """List installed CSL citation styles."""
     emit(ctx, catalog.list_styles(current_runtime(ctx)))
     return 0
 
@@ -1918,7 +1914,13 @@ def docx_render_citations_command(
 )
 @click.option("--style", default=docx_static.DEFAULT_STYLE, show_default=True, help="CSL style ID or short style name.")
 @click.option("--locale", default=docx_static.DEFAULT_LOCALE, show_default=True, help="CSL locale.")
-@click.option("--bibliography", type=click.Choice(["auto", "none"]), default="auto", show_default=True)
+@click.option(
+    "--bibliography",
+    type=click.Choice(["auto", "none"]),
+    default="auto",
+    show_default=True,
+    help="Whether to create or update a bibliography.",
+)
 @click.option("--force", is_flag=True, help="Overwrite the output file if it already exists.")
 @click.option("--open/--no-open", "open_document", default=True, show_default=True, help="Open LibreOffice for dynamic mode.")
 @click.option("--debug-dir", type=click.Path(file_okay=False, path_type=Path), help="Optional debug artifacts dir (dynamic mode).")
@@ -2001,7 +2003,14 @@ def export_group() -> None:
 @export_group.command("bib")
 @click.option("--items", default=None, help="Comma-separated item keys/IDs to export.")
 @click.option("--collection", "collection_ref", default=None, help="Collection key/ID whose top-level items should be exported.")
-@click.option("--format", "fmt", type=click.Choice(["bibtex", "biblatex"]), default="bibtex", show_default=True)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["bibtex", "biblatex"]),
+    default="bibtex",
+    show_default=True,
+    help="Bibliography output format.",
+)
 @click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path), help="Output .bib file path.")
 @click.pass_context
 @_audited_write("export_bib")
@@ -2065,12 +2074,18 @@ def add_group() -> None:
 
 @add_group.command("doi")
 @click.argument("doi")
-@click.option("--collection", "collection_key", default=None)
-@click.option("--tag", "tags", multiple=True)
-@click.option("--if-exists", type=click.Choice(["file", "skip", "duplicate"]), default="file", show_default=True)
-@click.option("--translator/--no-translator", "prefer_translator", default=True, show_default=True)
+@click.option("--collection", "collection_key", default=None, help="Collection key for the resulting item.")
+@click.option("--tag", "tags", multiple=True, help="Tag to apply. Repeatable.")
+@click.option(
+    "--if-exists",
+    type=click.Choice(["file", "skip", "duplicate"]),
+    default="file",
+    show_default=True,
+    help="How to handle a DOI already in the library.",
+)
+@click.option("--translator/--no-translator", "prefer_translator", default=True, show_default=True, help="Try Zotero's DOI translator before fallback metadata lookup.")
 @click.option("--fetch-pdf/--no-fetch-pdf", default=False, show_default=True, help="Also run PDF cascade after import.")
-@click.option("--pdf-sources", default="zotero,unpaywall,epmc,biorxiv,arxiv", show_default=True)
+@click.option("--pdf-sources", default="zotero,unpaywall,epmc,biorxiv,arxiv", show_default=True, help="Comma-separated PDF source cascade.")
 @click.pass_context
 @_audited_write("add_doi")
 def add_doi_command(
@@ -2083,6 +2098,7 @@ def add_doi_command(
     fetch_pdf: bool,
     pdf_sources: str,
 ) -> int:
+    """Add an item by DOI."""
     from cli_anything.zotero.core import add as add_mod
     from cli_anything.zotero.core.results import exit_code_for
 
@@ -2105,11 +2121,17 @@ def add_doi_command(
 
 @add_group.command("arxiv")
 @click.argument("arxiv_id")
-@click.option("--collection", "collection_key", default=None)
-@click.option("--tag", "tags", multiple=True)
-@click.option("--if-exists", type=click.Choice(["file", "skip", "duplicate"]), default="file", show_default=True)
-@click.option("--fetch-pdf/--no-fetch-pdf", default=True, show_default=True)
-@click.option("--pdf-sources", default="zotero,arxiv,unpaywall", show_default=True)
+@click.option("--collection", "collection_key", default=None, help="Collection key for the resulting item.")
+@click.option("--tag", "tags", multiple=True, help="Tag to apply. Repeatable.")
+@click.option(
+    "--if-exists",
+    type=click.Choice(["file", "skip", "duplicate"]),
+    default="file",
+    show_default=True,
+    help="How to handle an arXiv item already in the library.",
+)
+@click.option("--fetch-pdf/--no-fetch-pdf", default=True, show_default=True, help="Fetch and attach the paper PDF.")
+@click.option("--pdf-sources", default="zotero,arxiv,unpaywall", show_default=True, help="Comma-separated PDF source cascade.")
 @click.pass_context
 @_audited_write("add_arxiv")
 def add_arxiv_command(
@@ -2121,6 +2143,7 @@ def add_arxiv_command(
     fetch_pdf: bool,
     pdf_sources: str,
 ) -> int:
+    """Add an arXiv paper by identifier."""
     from cli_anything.zotero.core import add as add_mod
     from cli_anything.zotero.core.results import exit_code_for
 
@@ -2142,9 +2165,15 @@ def add_arxiv_command(
 
 @add_group.command("file")
 @click.argument("path", type=click.Path(exists=True))
-@click.option("--collection", "collection_key", default=None)
-@click.option("--tag", "tags", multiple=True)
-@click.option("--if-exists", type=click.Choice(["file", "skip", "duplicate"]), default="file", show_default=True)
+@click.option("--collection", "collection_key", default=None, help="Collection key for the resulting item.")
+@click.option("--tag", "tags", multiple=True, help="Tag to apply. Repeatable.")
+@click.option(
+    "--if-exists",
+    type=click.Choice(["file", "skip", "duplicate"]),
+    default="file",
+    show_default=True,
+    help="How to handle an item already in the library.",
+)
 @click.pass_context
 @_audited_write("add_file")
 def add_file_command(
@@ -2154,6 +2183,7 @@ def add_file_command(
     tags: tuple[str, ...],
     if_exists: str,
 ) -> int:
+    """Add a PDF or bibliographic file."""
     from cli_anything.zotero.core import add as add_mod
     from cli_anything.zotero.core.results import exit_code_for
 
@@ -2173,8 +2203,8 @@ def add_file_command(
 
 @add_group.command("bibtex")
 @click.argument("path", type=click.Path(exists=True))
-@click.option("--collection", "collection_key", default=None)
-@click.option("--tag", "tags", multiple=True)
+@click.option("--collection", "collection_key", default=None, help="Collection key for imported items.")
+@click.option("--tag", "tags", multiple=True, help="Tag to apply. Repeatable.")
 @click.pass_context
 @_audited_write("add_bibtex")
 def add_bibtex_command(
@@ -2183,6 +2213,7 @@ def add_bibtex_command(
     collection_key: str | None,
     tags: tuple[str, ...],
 ) -> int:
+    """Add items from a BibTeX file."""
     from cli_anything.zotero.core import add as add_mod
     from cli_anything.zotero.core.results import exit_code_for
 
@@ -2199,11 +2230,17 @@ def add_bibtex_command(
 
 @add_group.command("url")
 @click.argument("url")
-@click.option("--collection", "collection_key", default=None)
-@click.option("--tag", "tags", multiple=True)
-@click.option("--if-exists", type=click.Choice(["file", "skip", "duplicate"]), default="file", show_default=True)
-@click.option("--fetch-pdf/--no-fetch-pdf", default=False, show_default=True)
-@click.option("--pdf-sources", default="zotero,unpaywall,epmc,biorxiv,arxiv", show_default=True)
+@click.option("--collection", "collection_key", default=None, help="Collection key for the resulting item.")
+@click.option("--tag", "tags", multiple=True, help="Tag to apply. Repeatable.")
+@click.option(
+    "--if-exists",
+    type=click.Choice(["file", "skip", "duplicate"]),
+    default="file",
+    show_default=True,
+    help="How to handle an item already in the library.",
+)
+@click.option("--fetch-pdf/--no-fetch-pdf", default=False, show_default=True, help="Also run the PDF source cascade.")
+@click.option("--pdf-sources", default="zotero,unpaywall,epmc,biorxiv,arxiv", show_default=True, help="Comma-separated PDF source cascade.")
 @click.pass_context
 @_audited_write("add_url")
 def add_url_command(
@@ -2262,6 +2299,7 @@ def import_file_command(
     connector_timeout: int,
     split_bib: bool,
 ) -> int:
+    """Import a bibliographic file through Zotero's connector."""
     payload = imports.import_file(
         current_runtime(ctx),
         path,
@@ -2294,6 +2332,7 @@ def import_json_command(
     attachment_delay_ms: int,
     attachment_timeout: int,
 ) -> int:
+    """Import Zotero JSON records and optional attachments."""
     payload = imports.import_json(
         current_runtime(ctx),
         path,
@@ -2393,6 +2432,7 @@ def note() -> None:
 @click.argument("ref")
 @click.pass_context
 def note_get_command(ctx: click.Context, ref: str) -> int:
+    """Get a Zotero note as text."""
     payload = notes.get_note(current_runtime(ctx), ref, session=current_session())
     emit(ctx, payload if root_json_output(ctx) else (payload.get("noteText") or payload.get("noteContent") or ""))
     return 0
@@ -2402,7 +2442,14 @@ def note_get_command(ctx: click.Context, ref: str) -> int:
 @click.argument("item_ref")
 @click.option("--text", default=None, help="Inline note content.")
 @click.option("--file", "file_path", default=None, help="Read note content from a file.")
-@click.option("--format", "fmt", type=click.Choice(["text", "markdown", "html"]), default="text", show_default=True)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["text", "markdown", "html"]),
+    default="text",
+    show_default=True,
+    help="Input content format.",
+)
 @click.pass_context
 @_audited_write("note_add")
 def note_add_command(
@@ -2412,6 +2459,7 @@ def note_add_command(
     file_path: str | None,
     fmt: str,
 ) -> int:
+    """Add a child note to an item."""
     emit(
         ctx,
         notes.add_note(
@@ -2434,6 +2482,7 @@ def session() -> None:
 @session.command("status")
 @click.pass_context
 def session_status(ctx: click.Context) -> int:
+    """Show persisted library, collection, and item context."""
     emit(ctx, session_mod.build_session_payload(current_session()))
     return 0
 
@@ -2442,6 +2491,7 @@ def session_status(ctx: click.Context) -> int:
 @click.argument("library_ref")
 @click.pass_context
 def session_use_library(ctx: click.Context, library_ref: str) -> int:
+    """Set the current library context."""
     state = current_session()
     state["current_library"] = _normalize_session_library(current_runtime(ctx), library_ref)
     session_mod.save_session_state(state)
@@ -2454,6 +2504,7 @@ def session_use_library(ctx: click.Context, library_ref: str) -> int:
 @click.argument("collection_ref")
 @click.pass_context
 def session_use_collection(ctx: click.Context, collection_ref: str) -> int:
+    """Set the current collection context."""
     state = current_session()
     state["current_collection"] = collection_ref
     session_mod.save_session_state(state)
@@ -2466,6 +2517,7 @@ def session_use_collection(ctx: click.Context, collection_ref: str) -> int:
 @click.argument("item_ref")
 @click.pass_context
 def session_use_item(ctx: click.Context, item_ref: str) -> int:
+    """Set the current item context."""
     state = current_session()
     state["current_item"] = item_ref
     session_mod.save_session_state(state)
@@ -2477,6 +2529,7 @@ def session_use_item(ctx: click.Context, item_ref: str) -> int:
 @session.command("use-selected")
 @click.pass_context
 def session_use_selected(ctx: click.Context) -> int:
+    """Use the collection currently selected in Zotero."""
     selected = catalog.use_selected_collection(current_runtime(ctx))
     state = _persist_selected_collection(selected)
     session_mod.append_command_history("session use-selected")
@@ -2487,6 +2540,7 @@ def session_use_selected(ctx: click.Context) -> int:
 @session.command("clear-library")
 @click.pass_context
 def session_clear_library(ctx: click.Context) -> int:
+    """Clear the current library context."""
     state = current_session()
     state["current_library"] = None
     session_mod.save_session_state(state)
@@ -2498,6 +2552,7 @@ def session_clear_library(ctx: click.Context) -> int:
 @session.command("clear-collection")
 @click.pass_context
 def session_clear_collection(ctx: click.Context) -> int:
+    """Clear the current collection context."""
     state = current_session()
     state["current_collection"] = None
     session_mod.save_session_state(state)
@@ -2509,6 +2564,7 @@ def session_clear_collection(ctx: click.Context) -> int:
 @session.command("clear-item")
 @click.pass_context
 def session_clear_item(ctx: click.Context) -> int:
+    """Clear the current item context."""
     state = current_session()
     state["current_item"] = None
     session_mod.save_session_state(state)
@@ -2518,9 +2574,10 @@ def session_clear_item(ctx: click.Context) -> int:
 
 
 @session.command("history")
-@click.option("--limit", default=10, show_default=True, type=int)
+@click.option("--limit", default=10, show_default=True, type=int, help="Maximum number of recent commands.")
 @click.pass_context
 def session_history(ctx: click.Context, limit: int) -> int:
+    """Show recent REPL and session commands."""
     emit(ctx, {"history": current_session().get("command_history", [])[-limit:]})
     return 0
 

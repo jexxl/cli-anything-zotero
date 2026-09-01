@@ -13,9 +13,11 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import click
+
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
 from cli_anything.zotero.core import session as session_mod
-from cli_anything.zotero.zotero_cli import RootCliConfig, _handle_repl_builtin, dispatch, emit_js, repl_help_text, run_repl
+from cli_anything.zotero.zotero_cli import RootCliConfig, _handle_repl_builtin, cli, dispatch, emit_js, repl_help_text, run_repl
 from cli_anything.zotero.tests.test_core import write_docx_with_document_xml
 
 
@@ -69,12 +71,38 @@ class CliEntrypointTests(unittest.TestCase):
     def test_help_renders_groups(self):
         result = self.run_cli(["--help"])
         self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("Commands:", result.stdout)
+        self.assertNotIn("All commands:", result.stdout)
         self.assertIn("collection", result.stdout)
         self.assertIn("docx", result.stdout)
         self.assertIn("item", result.stdout)
         self.assertIn("import", result.stdout)
         self.assertIn("note", result.stdout)
         self.assertIn("session", result.stdout)
+
+    def test_all_cli_commands_and_options_have_help(self):
+        pending: list[tuple[str, click.Command]] = [("zotero-cli", cli)]
+        while pending:
+            path, command = pending.pop()
+            for option in command.params:
+                if isinstance(option, click.Option) and not option.hidden:
+                    self.assertTrue(option.help, f"Missing option help: {path} {'/'.join(option.opts)}")
+            if isinstance(command, click.Group):
+                ctx = click.Context(command)
+                pending.extend(
+                    (f"{path} {name}", child)
+                    for name in command.list_commands(ctx)
+                    if (child := command.get_command(ctx, name)) is not None
+                )
+            else:
+                self.assertTrue(command.help, f"Missing command help: {path}")
+
+    def test_item_update_help_warns_about_type_conversion(self):
+        result = self.run_cli(["item", "update", "--help"])
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        help_text = " ".join(result.stdout.split())
+        self.assertIn("metadata fields or change", help_text)
+        self.assertIn("May remove incompatible fields", help_text)
 
     def test_version_option_reports_package_version(self):
         result = self.run_cli(["--version"])
