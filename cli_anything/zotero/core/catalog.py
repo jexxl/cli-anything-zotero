@@ -53,19 +53,19 @@ def list_libraries(runtime: RuntimeContext) -> list[dict[str, Any]]:
     return zotero_sqlite.fetch_libraries(_require_sqlite(runtime))
 
 
-def list_collections(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return zotero_sqlite.fetch_collections(_require_sqlite(runtime), library_id=_default_library(runtime, session))
+def list_collections(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    return zotero_sqlite.fetch_collections(_require_sqlite(runtime), library_id=_default_library(runtime, session), trash=trash)
 
 
-def find_collections(runtime: RuntimeContext, query: str, *, limit: int = 20, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return zotero_sqlite.find_collections(_require_sqlite(runtime), query, library_id=_default_library(runtime, session), limit=limit)
+def find_collections(runtime: RuntimeContext, query: str, *, limit: int = 20, session: dict[str, Any] | None = None, trash: str = "exclude") -> list[dict[str, Any]]:
+    return zotero_sqlite.find_collections(_require_sqlite(runtime), query, library_id=_default_library(runtime, session), limit=limit, trash=trash)
 
 
-def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return zotero_sqlite.build_collection_tree(list_collections(runtime, session=session))
+def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    return zotero_sqlite.build_collection_tree(list_collections(runtime, session=session, trash=trash))
 
 
-def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
+def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> dict[str, Any]:
     session = session or {}
     resolved = ref if ref is not None else session.get("current_collection")
     if resolved is None:
@@ -74,15 +74,16 @@ def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict
         _require_sqlite(runtime),
         resolved,
         library_id=resolve_library_id(runtime, session.get("current_library")),
+        trash=trash,
     )
     if not collection:
         raise RuntimeError(f"Collection not found: {resolved}")
     return collection
 
 
-def collection_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    collection = get_collection(runtime, ref, session=session)
-    return zotero_sqlite.fetch_items(_require_sqlite(runtime), library_id=int(collection["libraryID"]), collection_id=int(collection["collectionID"]))
+def collection_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    collection = get_collection(runtime, ref, session=session, trash=trash)
+    return zotero_sqlite.fetch_items(_require_sqlite(runtime), library_id=int(collection["libraryID"]), collection_id=int(collection["collectionID"]), trash=trash)
 
 
 def use_selected_collection(runtime: RuntimeContext) -> dict[str, Any]:
@@ -91,8 +92,8 @@ def use_selected_collection(runtime: RuntimeContext) -> dict[str, Any]:
     return zotero_http.get_selected_collection(runtime.environment.port)
 
 
-def list_items(runtime: RuntimeContext, session: dict[str, Any] | None = None, limit: int | None = None) -> list[dict[str, Any]]:
-    return zotero_sqlite.fetch_items(_require_sqlite(runtime), library_id=_default_library(runtime, session), limit=limit)
+def list_items(runtime: RuntimeContext, session: dict[str, Any] | None = None, limit: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    return zotero_sqlite.fetch_items(_require_sqlite(runtime), library_id=_default_library(runtime, session), limit=limit, trash=trash)
 
 
 def find_items(
@@ -104,6 +105,7 @@ def find_items(
     exact_title: bool = False,
     search_scope: str = "titleCreatorYear",
     session: dict[str, Any] | None = None,
+    trash: str = "exclude",
 ) -> list[dict[str, Any]]:
     if search_scope not in SEARCH_SCOPES:
         raise ValueError(f"Unsupported item search scope: {search_scope}")
@@ -127,7 +129,7 @@ def find_items(
             key = record.get("key") if isinstance(record, dict) else None
             if not key:
                 continue
-            resolved = zotero_sqlite.resolve_item(sqlite_path, key, library_id=library_id)
+            resolved = zotero_sqlite.resolve_item(sqlite_path, key, library_id=library_id, trash=trash)
             if resolved:
                 results.append(resolved)
         if results:
@@ -141,10 +143,11 @@ def find_items(
         collection_id=collection_id,
         limit=limit,
         exact_title=exact_title,
+        trash=trash,
     )
 
 
-def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
+def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> dict[str, Any]:
     session = session or {}
     resolved = ref if ref is not None else session.get("current_item")
     if resolved is None:
@@ -153,25 +156,26 @@ def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, 
         _require_sqlite(runtime),
         resolved,
         library_id=resolve_library_id(runtime, session.get("current_library")),
+        trash=trash,
     )
     if not item:
         raise RuntimeError(f"Item not found: {resolved}")
     return item
 
 
-def item_children(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session)
-    return zotero_sqlite.fetch_item_children(_require_sqlite(runtime), item["itemID"])
+def item_children(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    item = get_item(runtime, ref, session=session, trash="include")
+    return zotero_sqlite.fetch_item_children(_require_sqlite(runtime), item["itemID"], trash=trash)
 
 
-def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session)
-    return zotero_sqlite.fetch_item_notes(_require_sqlite(runtime), item["itemID"])
+def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    item = get_item(runtime, ref, session=session, trash="include")
+    return zotero_sqlite.fetch_item_notes(_require_sqlite(runtime), item["itemID"], trash=trash)
 
 
-def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session)
-    attachments = zotero_sqlite.fetch_item_attachments(_require_sqlite(runtime), item["itemID"])
+def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    item = get_item(runtime, ref, session=session, trash="include")
+    attachments = zotero_sqlite.fetch_item_attachments(_require_sqlite(runtime), item["itemID"], trash=trash)
     for attachment in attachments:
         attachment["resolvedPath"] = zotero_sqlite.resolve_attachment_real_path(attachment, runtime.environment.data_dir)
     return attachments
@@ -215,24 +219,33 @@ def get_search(runtime: RuntimeContext, ref: str | int | None, session: dict[str
     return search
 
 
-def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> Any:
+def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> Any:
     if not runtime.local_api_available:
         raise RuntimeError("search items requires the Zotero Local API to be running and enabled")
     search = get_search(runtime, ref, session=session)
     scope = local_api_scope(runtime, int(search["libraryID"]))
-    return zotero_http.local_api_get_json(
+    records = zotero_http.local_api_get_json(
         runtime.environment.port,
         f"{scope}/searches/{search['key']}/items",
         params={"format": "json"},
     )
+    if not isinstance(records, list):
+        return []
+    sqlite_path = _require_sqlite(runtime)
+    return [
+        item
+        for record in records
+        if isinstance(record, dict) and record.get("key")
+        if (item := zotero_sqlite.resolve_item(sqlite_path, record["key"], library_id=int(search["libraryID"]), trash=trash))
+    ]
 
 
-def list_tags(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return zotero_sqlite.fetch_tags(_require_sqlite(runtime), library_id=_default_library(runtime, session))
+def list_tags(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    return zotero_sqlite.fetch_tags(_require_sqlite(runtime), library_id=_default_library(runtime, session), trash=trash)
 
 
-def tag_items(runtime: RuntimeContext, tag_ref: str | int, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return zotero_sqlite.fetch_tag_items(_require_sqlite(runtime), tag_ref, library_id=_default_library(runtime, session))
+def tag_items(runtime: RuntimeContext, tag_ref: str | int, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    return zotero_sqlite.fetch_tag_items(_require_sqlite(runtime), tag_ref, library_id=_default_library(runtime, session), trash=trash)
 
 
 def list_styles(runtime: RuntimeContext) -> list[dict[str, Any]]:

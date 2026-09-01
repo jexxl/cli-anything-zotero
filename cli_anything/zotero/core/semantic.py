@@ -99,10 +99,12 @@ def build_index(zotero_sqlite: str, *, batch_size: int = 20) -> dict:
             SELECT i.key, MAX(CASE WHEN f.fieldName='title' THEN iv.value END),
                    MAX(CASE WHEN f.fieldName='abstractNote' THEN iv.value END)
             FROM items i
+            LEFT JOIN deletedItems di ON di.itemID = i.itemID
             JOIN itemData id ON i.itemID = id.itemID
             JOIN itemDataValues iv ON id.valueID = iv.valueID
             JOIN fields f ON id.fieldID = f.fieldID
-            WHERE i.itemTypeID NOT IN (1, 14)
+            WHERE di.itemID IS NULL
+              AND i.itemTypeID NOT IN (1, 14)
               AND f.fieldName IN ('title', 'abstractNote')
             GROUP BY i.key
         """).fetchall()

@@ -11,7 +11,7 @@ import click
 
 from cli_anything.zotero import __version__
 from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_tools, docx_static, docx_zoterify, experimental, imports, jsbridge, metrics, notes, rendering, semantic, session as session_mod
-from cli_anything.zotero.utils import zotero_paths
+from cli_anything.zotero.utils import zotero_paths, zotero_sqlite
 from cli_anything.zotero.utils.repl_skin import ReplSkin
 
 try:
@@ -324,9 +324,15 @@ def emit_js(ctx: click.Context | None, result: dict, *, require_data: bool = Fal
     operations when the bridge/plugin returns an empty payload.
     """
     if not result.get("ok"):
-        emit(ctx, result)
+        emit(ctx, {"status": "error", "code": "BRIDGE_ERROR", **result})
         return 1
     data = result.get("data")
+    if isinstance(data, str):
+        upper = data.lstrip().upper()
+        for prefix in ("ERROR:", "NOT_FOUND", "TIMEOUT"):
+            if upper.startswith(prefix):
+                emit(ctx, {"ok": False, "status": "error", "code": prefix.rstrip(":"), "error": data.strip()})
+                return 1
     if data is None and require_data:
         emit(
             ctx,
@@ -735,26 +741,38 @@ def collection() -> None:
     """Collection inspection and selection commands."""
 
 
+_trash_option = click.option(
+    "--trash",
+    type=click.Choice(zotero_sqlite.TRASH_MODES),
+    default="exclude",
+    show_default=True,
+    help="Trash visibility for items.",
+)
+
+
 @collection.command("list")
+@_trash_option
 @click.pass_context
-def collection_list(ctx: click.Context) -> int:
-    emit(ctx, catalog.list_collections(current_runtime(ctx), session=current_session()))
+def collection_list(ctx: click.Context, trash: str) -> int:
+    emit(ctx, catalog.list_collections(current_runtime(ctx), session=current_session(), trash=trash))
     return 0
 
 
 @collection.command("find")
 @click.argument("query")
 @click.option("--limit", default=20, show_default=True, type=int)
+@_trash_option
 @click.pass_context
-def collection_find_command(ctx: click.Context, query: str, limit: int) -> int:
-    emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, session=current_session()))
+def collection_find_command(ctx: click.Context, query: str, limit: int, trash: str) -> int:
+    emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, session=current_session(), trash=trash))
     return 0
 
 
 @collection.command("tree")
+@_trash_option
 @click.pass_context
-def collection_tree_command(ctx: click.Context) -> int:
-    tree = catalog.collection_tree(current_runtime(ctx), session=current_session())
+def collection_tree_command(ctx: click.Context, trash: str) -> int:
+    tree = catalog.collection_tree(current_runtime(ctx), session=current_session(), trash=trash)
     if root_json_output(ctx):
         emit(ctx, tree)
     else:
@@ -764,17 +782,19 @@ def collection_tree_command(ctx: click.Context) -> int:
 
 @collection.command("get")
 @click.argument("ref", required=False)
+@_trash_option
 @click.pass_context
-def collection_get(ctx: click.Context, ref: str | None) -> int:
-    emit(ctx, catalog.get_collection(current_runtime(ctx), ref, session=current_session()))
+def collection_get(ctx: click.Context, ref: str | None, trash: str) -> int:
+    emit(ctx, catalog.get_collection(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
 @collection.command("items")
 @click.argument("ref", required=False)
+@_trash_option
 @click.pass_context
-def collection_items_command(ctx: click.Context, ref: str | None) -> int:
-    emit(ctx, catalog.collection_items(current_runtime(ctx), ref, session=current_session()))
+def collection_items_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    emit(ctx, catalog.collection_items(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
@@ -979,9 +999,10 @@ def item() -> None:
 
 @item.command("list")
 @click.option("--limit", default=20, show_default=True, type=int)
+@_trash_option
 @click.pass_context
-def item_list(ctx: click.Context, limit: int) -> int:
-    emit(ctx, catalog.list_items(current_runtime(ctx), session=current_session(), limit=limit))
+def item_list(ctx: click.Context, limit: int, trash: str) -> int:
+    emit(ctx, catalog.list_items(current_runtime(ctx), session=current_session(), limit=limit, trash=trash))
     return 0
 
 
@@ -998,6 +1019,7 @@ def item_list(ctx: click.Context, limit: int) -> int:
     show_default=True,
     help="Zotero Local API quick-search scope.",
 )
+@_trash_option
 @click.pass_context
 def item_find_command(
     ctx: click.Context,
@@ -1006,6 +1028,7 @@ def item_find_command(
     limit: int,
     exact_title: bool,
     search_scope: str,
+    trash: str,
 ) -> int:
     emit(
         ctx,
@@ -1017,6 +1040,7 @@ def item_find_command(
             exact_title=exact_title,
             search_scope=search_scope,
             session=current_session(),
+            trash=trash,
         ),
     )
     return 0
@@ -1024,33 +1048,37 @@ def item_find_command(
 
 @item.command("get")
 @click.argument("ref", required=False)
+@_trash_option
 @click.pass_context
-def item_get(ctx: click.Context, ref: str | None) -> int:
-    emit(ctx, catalog.get_item(current_runtime(ctx), ref, session=current_session()))
+def item_get(ctx: click.Context, ref: str | None, trash: str) -> int:
+    emit(ctx, catalog.get_item(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
 @item.command("children")
 @click.argument("ref", required=False)
+@_trash_option
 @click.pass_context
-def item_children_command(ctx: click.Context, ref: str | None) -> int:
-    emit(ctx, catalog.item_children(current_runtime(ctx), ref, session=current_session()))
+def item_children_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    emit(ctx, catalog.item_children(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
 @item.command("notes")
 @click.argument("ref", required=False)
+@_trash_option
 @click.pass_context
-def item_notes_command(ctx: click.Context, ref: str | None) -> int:
-    emit(ctx, catalog.item_notes(current_runtime(ctx), ref, session=current_session()))
+def item_notes_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    emit(ctx, catalog.item_notes(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
 @item.command("attachments")
 @click.argument("ref", required=False)
+@_trash_option
 @click.pass_context
-def item_attachments_command(ctx: click.Context, ref: str | None) -> int:
-    emit(ctx, catalog.item_attachments(current_runtime(ctx), ref, session=current_session()))
+def item_attachments_command(ctx: click.Context, ref: str | None, trash: str) -> int:
+    emit(ctx, catalog.item_attachments(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
@@ -1176,10 +1204,11 @@ def item_fetch_pdf_command(
 @click.argument("query", default="")
 @click.option("--color", "colors", multiple=True, help="Filter by annotation color (repeatable). E.g. yellow, red, #ffd400")
 @click.option("--limit", default=20, help="Max results.")
+@_trash_option
 @click.pass_context
-def item_search_annotations_command(ctx: click.Context, query: str, colors: tuple, limit: int) -> int:
+def item_search_annotations_command(ctx: click.Context, query: str, colors: tuple, limit: int, trash: str) -> int:
     """Search annotations across all items by keyword and/or color."""
-    result = current_bridge(ctx).search_annotations(query, colors=list(colors) if colors else None, limit=limit)
+    result = current_bridge(ctx).search_annotations(query, colors=list(colors) if colors else None, limit=limit, trash=trash)
     return emit_js(ctx, result)
 
 
@@ -1387,19 +1416,21 @@ def item_move_to_collection_command(
 @item.command("search-fulltext")
 @click.argument("query")
 @click.option("--limit", default=10, show_default=True, type=int, help="Maximum number of results.")
+@_trash_option
 @click.pass_context
-def item_search_fulltext_command(ctx: click.Context, query: str, limit: int) -> int:
+def item_search_fulltext_command(ctx: click.Context, query: str, limit: int, trash: str) -> int:
     """Search full-text content of PDFs in the Zotero library (via JS bridge)."""
-    result = current_bridge(ctx).search_fulltext(query, limit=limit)
+    result = current_bridge(ctx).search_fulltext(query, limit=limit, trash=trash)
     return emit_js(ctx, result)
 
 
 @item.command("annotations")
 @click.argument("item_key")
+@_trash_option
 @click.pass_context
-def item_annotations_command(ctx: click.Context, item_key: str) -> int:
+def item_annotations_command(ctx: click.Context, item_key: str, trash: str) -> int:
     """View annotations and highlights for a Zotero item (via JS bridge)."""
-    result = current_bridge(ctx).get_annotations(item_key)
+    result = current_bridge(ctx).get_annotations(item_key, trash=trash)
     return emit_js(ctx, result)
 
 
@@ -1542,9 +1573,10 @@ def search_get(ctx: click.Context, ref: str) -> int:
 
 @search.command("items")
 @click.argument("ref")
+@_trash_option
 @click.pass_context
-def search_items_command(ctx: click.Context, ref: str) -> int:
-    emit(ctx, catalog.search_items(current_runtime(ctx), ref, session=current_session()))
+def search_items_command(ctx: click.Context, ref: str, trash: str) -> int:
+    emit(ctx, catalog.search_items(current_runtime(ctx), ref, session=current_session(), trash=trash))
     return 0
 
 
@@ -1554,17 +1586,19 @@ def tag() -> None:
 
 
 @tag.command("list")
+@_trash_option
 @click.pass_context
-def tag_list(ctx: click.Context) -> int:
-    emit(ctx, catalog.list_tags(current_runtime(ctx), session=current_session()))
+def tag_list(ctx: click.Context, trash: str) -> int:
+    emit(ctx, catalog.list_tags(current_runtime(ctx), session=current_session(), trash=trash))
     return 0
 
 
 @tag.command("items")
 @click.argument("tag_ref")
+@_trash_option
 @click.pass_context
-def tag_items_command(ctx: click.Context, tag_ref: str) -> int:
-    emit(ctx, catalog.tag_items(current_runtime(ctx), tag_ref, session=current_session()))
+def tag_items_command(ctx: click.Context, tag_ref: str, trash: str) -> int:
+    emit(ctx, catalog.tag_items(current_runtime(ctx), tag_ref, session=current_session(), trash=trash))
     return 0
 
 

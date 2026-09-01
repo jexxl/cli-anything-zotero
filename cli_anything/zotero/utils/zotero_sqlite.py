@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 KEY_ALPHABET = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
 NOTE_PREVIEW_LENGTH = 160
 _TAG_RE = re.compile(r"<[^>]+>")
+TRASH_MODES = ("exclude", "include", "only")
 
 
 class AmbiguousReferenceError(RuntimeError):
@@ -138,10 +139,22 @@ def default_library_id(sqlite_path: Path | str) -> Optional[int]:
     return int(libraries[0]["libraryID"])
 
 
-def fetch_collections(sqlite_path: Path | str, library_id: int | None = None) -> list[dict[str, Any]]:
+def _trash_filter(mode: str) -> str:
+    if mode not in TRASH_MODES:
+        raise ValueError(f"Unsupported trash mode: {mode}")
+    return {"exclude": "effectiveDeleted = 0", "include": "1=1", "only": "effectiveDeleted = 1"}[mode]
+
+
+def _count_for_trash(mode: str) -> str:
+    _trash_filter(mode)
+    return {"exclude": "COUNT(CASE WHEN ci.itemID IS NOT NULL AND di.itemID IS NULL THEN 1 END)", "include": "COUNT(ci.itemID)", "only": "COUNT(di.itemID)"}[mode]
+
+
+def fetch_collections(sqlite_path: Path | str, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    _trash_filter(trash)
     with closing(connect_readonly(sqlite_path)) as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT
                 c.collectionID,
                 c.key,
@@ -149,9 +162,12 @@ def fetch_collections(sqlite_path: Path | str, library_id: int | None = None) ->
                 c.parentCollectionID,
                 c.libraryID,
                 c.version,
-                COUNT(ci.itemID) AS itemCount
+                COUNT(CASE WHEN ci.itemID IS NOT NULL AND di.itemID IS NULL THEN 1 END) AS activeItemCount,
+                COUNT(di.itemID) AS trashedItemCount,
+                {_count_for_trash(trash)} AS itemCount
             FROM collections c
             LEFT JOIN collectionItems ci ON ci.collectionID = c.collectionID
+            LEFT JOIN deletedItems di ON di.itemID = ci.itemID
             WHERE (? IS NULL OR c.libraryID = ?)
             GROUP BY c.collectionID, c.key, c.collectionName, c.parentCollectionID, c.libraryID, c.version
             ORDER BY c.collectionName COLLATE NOCASE
@@ -161,7 +177,8 @@ def fetch_collections(sqlite_path: Path | str, library_id: int | None = None) ->
     return _as_dicts(rows)
 
 
-def find_collections(sqlite_path: Path | str, query: str, *, library_id: int | None = None, limit: int = 20) -> list[dict[str, Any]]:
+def find_collections(sqlite_path: Path | str, query: str, *, library_id: int | None = None, limit: int = 20, trash: str = "exclude") -> list[dict[str, Any]]:
+    _trash_filter(trash)
     query = query.strip()
     if not query:
         return []
@@ -170,7 +187,7 @@ def find_collections(sqlite_path: Path | str, query: str, *, library_id: int | N
     prefix_query = f"{needle}%"
     with closing(connect_readonly(sqlite_path)) as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT
                 c.collectionID,
                 c.key,
@@ -178,9 +195,12 @@ def find_collections(sqlite_path: Path | str, query: str, *, library_id: int | N
                 c.parentCollectionID,
                 c.libraryID,
                 c.version,
-                COUNT(ci.itemID) AS itemCount
+                COUNT(CASE WHEN ci.itemID IS NOT NULL AND di.itemID IS NULL THEN 1 END) AS activeItemCount,
+                COUNT(di.itemID) AS trashedItemCount,
+                {_count_for_trash(trash)} AS itemCount
             FROM collections c
             LEFT JOIN collectionItems ci ON ci.collectionID = c.collectionID
+            LEFT JOIN deletedItems di ON di.itemID = ci.itemID
             WHERE (? IS NULL OR c.libraryID = ?) AND LOWER(c.collectionName) LIKE ?
             GROUP BY c.collectionID, c.key, c.collectionName, c.parentCollectionID, c.libraryID, c.version
             ORDER BY
@@ -228,13 +248,16 @@ def _ambiguous_reference(ref: str | int, kind: str, rows: list[sqlite3.Row]) -> 
     )
 
 
-def resolve_collection(sqlite_path: Path | str, ref: str | int, *, library_id: int | None = None) -> Optional[dict[str, Any]]:
+def resolve_collection(sqlite_path: Path | str, ref: str | int, *, library_id: int | None = None, trash: str = "exclude") -> Optional[dict[str, Any]]:
+    count_expr = _count_for_trash(trash)
     with closing(connect_readonly(sqlite_path)) as conn:
         if _is_numeric_ref(ref):
             row = conn.execute(
                 "SELECT c.collectionID, c.key, c.collectionName, c.parentCollectionID, c.libraryID, c.version, "
-                "COUNT(ci.itemID) AS itemCount FROM collections c "
+                "COUNT(CASE WHEN ci.itemID IS NOT NULL AND di.itemID IS NULL THEN 1 END) AS activeItemCount, "
+                "COUNT(di.itemID) AS trashedItemCount, " + count_expr + " AS itemCount FROM collections c "
                 "LEFT JOIN collectionItems ci ON ci.collectionID = c.collectionID "
+                "LEFT JOIN deletedItems di ON di.itemID = ci.itemID "
                 "WHERE c.collectionID = ? GROUP BY c.collectionID",
                 (int(ref),),
             ).fetchone()
@@ -242,8 +265,10 @@ def resolve_collection(sqlite_path: Path | str, ref: str | int, *, library_id: i
             params: list[Any] = [str(ref)]
             sql = (
                 "SELECT c.collectionID, c.key, c.collectionName, c.parentCollectionID, c.libraryID, c.version, "
-                "COUNT(ci.itemID) AS itemCount FROM collections c "
+                "COUNT(CASE WHEN ci.itemID IS NOT NULL AND di.itemID IS NULL THEN 1 END) AS activeItemCount, "
+                "COUNT(di.itemID) AS trashedItemCount, " + count_expr + " AS itemCount FROM collections c "
                 "LEFT JOIN collectionItems ci ON ci.collectionID = c.collectionID "
+                "LEFT JOIN deletedItems di ON di.itemID = ci.itemID "
                 "WHERE c.key = ?"
             )
             if library_id is not None:
@@ -331,6 +356,10 @@ def _base_item_select() -> str:
             i.dateAdded,
             i.dateModified,
             i.version,
+            di.itemID IS NOT NULL AS deleted,
+            di.dateDeleted,
+            pdi.itemID IS NOT NULL OR gpdi.itemID IS NOT NULL AS ancestorDeleted,
+            di.itemID IS NOT NULL OR pdi.itemID IS NOT NULL OR gpdi.itemID IS NOT NULL AS effectiveDeleted,
             COALESCE(
                 (
                     SELECT v.value
@@ -362,12 +391,24 @@ def _base_item_select() -> str:
             EXISTS (
                 SELECT 1
                 FROM itemAttachments ia
+                LEFT JOIN deletedItems dai ON dai.itemID = ia.itemID
                 WHERE ia.parentItemID = i.itemID
+                  AND dai.itemID IS NULL
                   AND (
                     LOWER(COALESCE(ia.contentType, '')) = 'application/pdf'
                     OR LOWER(COALESCE(ia.path, '')) LIKE '%.pdf'
                   )
             ) AS hasPdf,
+            EXISTS (
+                SELECT 1
+                FROM itemAttachments ia
+                JOIN deletedItems dai ON dai.itemID = ia.itemID
+                WHERE ia.parentItemID = i.itemID
+                  AND (
+                    LOWER(COALESCE(ia.contentType, '')) = 'application/pdf'
+                    OR LOWER(COALESCE(ia.path, '')) LIKE '%.pdf'
+                  )
+            ) AS hasTrashedPdf,
             n.parentItemID AS noteParentItemID,
             n.note AS noteContent,
             a.parentItemID AS attachmentParentItemID,
@@ -382,14 +423,18 @@ def _base_item_select() -> str:
         LEFT JOIN itemNotes n ON n.itemID = i.itemID
         LEFT JOIN itemAttachments a ON a.itemID = i.itemID
         LEFT JOIN itemAnnotations an ON an.itemID = i.itemID
+        LEFT JOIN deletedItems di ON di.itemID = i.itemID
+        LEFT JOIN deletedItems pdi ON pdi.itemID = COALESCE(a.parentItemID, n.parentItemID, an.parentItemID)
+        LEFT JOIN itemAttachments pa ON pa.itemID = an.parentItemID
+        LEFT JOIN deletedItems gpdi ON gpdi.itemID = pa.parentItemID
     """
 
 
 def _normalize_item(conn: sqlite3.Connection, row: sqlite3.Row, include_related: bool = False) -> dict[str, Any]:
     item = dict(row)
     # SQLite may return 0/1 for EXISTS; normalize for agents.
-    has_pdf = item.get("hasPdf")
-    item["hasPdf"] = bool(has_pdf) if has_pdf is not None else False
+    for field in ("deleted", "ancestorDeleted", "effectiveDeleted", "hasPdf", "hasTrashedPdf"):
+        item[field] = bool(item.get(field))
     if item.get("DOI") is None:
         item["DOI"] = ""
     item["fields"] = _fetch_item_fields(conn, int(row["itemID"])) if include_related else {}
@@ -412,6 +457,7 @@ def fetch_items(
     parent_item_id: int | None = None,
     tag: str | None = None,
     limit: int | None = None,
+    trash: str = "exclude",
 ) -> list[dict[str, Any]]:
     where = ["1=1"]
     params: list[Any] = []
@@ -438,7 +484,7 @@ def fetch_items(
             """
         )
         params.extend([tag, int(tag) if _is_numeric_ref(tag) else -1])
-    sql = _base_item_select() + f"\nWHERE {' AND '.join(where)}\nORDER BY i.dateModified DESC, i.itemID DESC"
+    sql = "SELECT * FROM (" + _base_item_select() + f"\nWHERE {' AND '.join(where)}\n) AS base\nWHERE {_trash_filter(trash)}\nORDER BY dateModified DESC, itemID DESC"
     if limit is not None:
         sql += f"\nLIMIT {int(limit)}"
     with closing(connect_readonly(sqlite_path)) as conn:
@@ -454,6 +500,7 @@ def find_items_by_title(
     collection_id: int | None = None,
     limit: int = 20,
     exact_title: bool = False,
+    trash: str = "exclude",
 ) -> list[dict[str, Any]]:
     query = query.strip()
     if not query:
@@ -493,6 +540,7 @@ def find_items_by_title(
         "SELECT * FROM ("
         + _base_item_select()
         + f"\nWHERE {' AND '.join(where)}\n) AS base\n"
+        + f"\nWHERE {_trash_filter(trash)}\n"
         + """
         ORDER BY
             CASE
@@ -512,7 +560,7 @@ def find_items_by_title(
         return [_normalize_item(conn, row, include_related=False) for row in rows]
 
 
-def resolve_item(sqlite_path: Path | str, ref: str | int, *, library_id: int | None = None) -> Optional[dict[str, Any]]:
+def resolve_item(sqlite_path: Path | str, ref: str | int, *, library_id: int | None = None, trash: str = "exclude") -> Optional[dict[str, Any]]:
     params: list[Any]
     if _is_numeric_ref(ref):
         where = "i.itemID = ?"
@@ -524,7 +572,10 @@ def resolve_item(sqlite_path: Path | str, ref: str | int, *, library_id: int | N
             where += " AND i.libraryID = ?"
             params.append(int(library_id))
     with closing(connect_readonly(sqlite_path)) as conn:
-        rows = conn.execute(_base_item_select() + f"\nWHERE {where}\nORDER BY i.libraryID, i.itemID", params).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM (" + _base_item_select() + f"\nWHERE {where}\n) AS base\nWHERE {_trash_filter(trash)}\nORDER BY libraryID, itemID",
+            params,
+        ).fetchall()
         if not rows:
             return None
         if len(rows) > 1 and library_id is None and not _is_numeric_ref(ref):
@@ -532,20 +583,20 @@ def resolve_item(sqlite_path: Path | str, ref: str | int, *, library_id: int | N
         return _normalize_item(conn, rows[0], include_related=True)
 
 
-def fetch_item_children(sqlite_path: Path | str, ref: str | int) -> list[dict[str, Any]]:
-    item = resolve_item(sqlite_path, ref)
+def fetch_item_children(sqlite_path: Path | str, ref: str | int, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    item = resolve_item(sqlite_path, ref, trash="include")
     if not item:
         return []
-    return fetch_items(sqlite_path, parent_item_id=int(item["itemID"]))
+    return fetch_items(sqlite_path, parent_item_id=int(item["itemID"]), trash=trash)
 
 
-def fetch_item_notes(sqlite_path: Path | str, ref: str | int) -> list[dict[str, Any]]:
-    children = fetch_item_children(sqlite_path, ref)
+def fetch_item_notes(sqlite_path: Path | str, ref: str | int, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    children = fetch_item_children(sqlite_path, ref, trash=trash)
     return [child for child in children if child["typeName"] == "note"]
 
 
-def fetch_item_attachments(sqlite_path: Path | str, ref: str | int) -> list[dict[str, Any]]:
-    children = fetch_item_children(sqlite_path, ref)
+def fetch_item_attachments(sqlite_path: Path | str, ref: str | int, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    children = fetch_item_children(sqlite_path, ref, trash=trash)
     return [child for child in children if child["typeName"] == "attachment"]
 
 
@@ -621,14 +672,25 @@ def resolve_saved_search(sqlite_path: Path | str, ref: str | int, *, library_id:
     return matches[0]
 
 
-def fetch_tags(sqlite_path: Path | str, library_id: int | None = None) -> list[dict[str, Any]]:
+def fetch_tags(sqlite_path: Path | str, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    _trash_filter(trash)
     with closing(connect_readonly(sqlite_path)) as conn:
         rows = conn.execute(
-            """
-            SELECT t.tagID, t.name, COUNT(it.itemID) AS itemCount
+            f"""
+            SELECT t.tagID, t.name,
+                   COUNT(CASE WHEN di.itemID IS NULL AND pdi.itemID IS NULL AND gpdi.itemID IS NULL THEN 1 END) AS activeItemCount,
+                   COUNT(CASE WHEN di.itemID IS NOT NULL OR pdi.itemID IS NOT NULL OR gpdi.itemID IS NOT NULL THEN 1 END) AS trashedItemCount,
+                   {"COUNT(it.itemID)" if trash == "include" else "COUNT(CASE WHEN di.itemID IS NOT NULL OR pdi.itemID IS NOT NULL OR gpdi.itemID IS NOT NULL THEN 1 END)" if trash == "only" else "COUNT(CASE WHEN di.itemID IS NULL AND pdi.itemID IS NULL AND gpdi.itemID IS NULL THEN 1 END)"} AS itemCount
             FROM tags t
             JOIN itemTags it ON it.tagID = t.tagID
             JOIN items i ON i.itemID = it.itemID
+            LEFT JOIN itemNotes n ON n.itemID = i.itemID
+            LEFT JOIN itemAttachments a ON a.itemID = i.itemID
+            LEFT JOIN itemAnnotations an ON an.itemID = i.itemID
+            LEFT JOIN deletedItems di ON di.itemID = i.itemID
+            LEFT JOIN deletedItems pdi ON pdi.itemID = COALESCE(a.parentItemID, n.parentItemID, an.parentItemID)
+            LEFT JOIN itemAttachments pa ON pa.itemID = an.parentItemID
+            LEFT JOIN deletedItems gpdi ON gpdi.itemID = pa.parentItemID
             WHERE (? IS NULL OR i.libraryID = ?)
             GROUP BY t.tagID, t.name
             ORDER BY t.name COLLATE NOCASE
@@ -638,7 +700,7 @@ def fetch_tags(sqlite_path: Path | str, library_id: int | None = None) -> list[d
     return _as_dicts(rows)
 
 
-def fetch_tag_items(sqlite_path: Path | str, tag_ref: str | int, library_id: int | None = None) -> list[dict[str, Any]]:
+def fetch_tag_items(sqlite_path: Path | str, tag_ref: str | int, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
     tag_name: str | None = None
     with closing(connect_readonly(sqlite_path)) as conn:
         if _is_numeric_ref(tag_ref):
@@ -649,7 +711,7 @@ def fetch_tag_items(sqlite_path: Path | str, tag_ref: str | int, library_id: int
             tag_name = row["name"]
     if tag_name is None:
         return []
-    return fetch_items(sqlite_path, library_id=library_id, tag=tag_name)
+    return fetch_items(sqlite_path, library_id=library_id, tag=tag_name, trash=trash)
 
 
 def create_collection_record(

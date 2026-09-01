@@ -40,6 +40,23 @@ _RESULT_FILE = os.path.join(tempfile.gettempdir(), "zotero-cli-result.json")
 
 _LOCALE = os.environ.get("ZOTERO_LOCALE", "en")
 
+_DELETION_STATE_JS = (
+    "function deletionState(i) { "
+    "var p = i && i.parentItemID ? Zotero.Items.get(i.parentItemID) : null; "
+    "var gp = p && p.parentItemID ? Zotero.Items.get(p.parentItemID) : null; "
+    "var deleted = !!(i && i.deleted); "
+    "var ancestorDeleted = !!((p && p.deleted) || (gp && gp.deleted)); "
+    "return {deleted: deleted, dateDeleted: null, ancestorDeleted: ancestorDeleted, effectiveDeleted: deleted || ancestorDeleted}; "
+    "} "
+)
+
+
+def _trash_js(mode: str, value: str) -> str:
+    if mode not in ("exclude", "include", "only"):
+        raise ValueError(f"Unsupported trash mode: {mode}")
+    effective = f"deletionState({value}).effectiveDeleted"
+    return {"exclude": f"!{effective}", "include": "true", "only": effective}[mode]
+
 _MENU_PATHS = {
     "en": 'click menu item "Run JavaScript" of menu "Developer" of menu item "Developer" of menu "Tools" of menu bar 1',
     "zh": 'click menu item "Run JavaScript" of menu "开发者" of menu item "开发者" of menu "工具" of menu bar 1',
@@ -408,7 +425,7 @@ class JSBridgeClient:
             f"await dup._findDuplicates(); "
             f"var map = dup.getSetItemsByItemID(); "
             f"var itemIDs = Object.keys(map).map(Number).filter(Boolean); "
-            f"var items = itemIDs.map(id => Zotero.Items.get(id)).filter(i => i && !i.isAttachment() && !i.isNote()); "
+            f"var items = itemIDs.map(id => Zotero.Items.get(id)).filter(i => i && !i.deleted && !i.isAttachment() && !i.isNote()); "
             f"return {{count: items.length, items: items.slice(0, {limit}).map(i => ({{key: i.key, "
             f"title: i.getField('title').substring(0,80), date: i.getField('date'), "
             f"setID: map[i.id]}}))}}; "
@@ -416,8 +433,10 @@ class JSBridgeClient:
         )
         return self.execute_js(js, wait_seconds=10)
 
-    def get_annotations(self, item_key: str, *, library_id: int = 1) -> dict:
+    def get_annotations(self, item_key: str, *, library_id: int = 1, trash: str = "exclude") -> dict:
+        trash_filter = _trash_js(trash, "a")
         js = (
+            _DELETION_STATE_JS +
             f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
             f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
             f"if (item.isAttachment && item.isAttachment()) {{ "
@@ -431,7 +450,7 @@ class JSBridgeClient:
             f"  var att = Zotero.Items.get(aid); "
             f"  if (att && att.isPDFAttachment && att.isPDFAttachment()) {{ "
             f"    try {{ var annots = att.getAnnotations(); "
-            f"      allAnnots = allAnnots.concat(annots.map(a => ({{type: a.annotationType, "
+            f"      allAnnots = allAnnots.concat(annots.filter(a => {trash_filter}).map(a => ({{...deletionState(a), type: a.annotationType, "
             f"        text: (a.annotationText || '').substring(0, 200), "
             f"        comment: a.annotationComment || '', color: a.annotationColor || '', "
             f"        page: a.annotationPageLabel || ''}})));  "
@@ -530,7 +549,7 @@ class JSBridgeClient:
             f"s.addCondition('DOI', 'is', '{safe_doi}'); "
             f"var ids = await s.search(); "
             f"var items = await Zotero.Items.getAsync(ids); "
-            f"return items.slice(0, {int(limit)}).filter(i => i.isRegularItem()).map(i => ({{"
+            f"return items.filter(i => i.isRegularItem() && !i.deleted).slice(0, {int(limit)}).map(i => ({{"
             f"key: i.key, title: i.getField('title'), DOI: i.getField('DOI'), "
             f"date: i.getField('date')"
             f"}}));"
@@ -543,14 +562,14 @@ class JSBridgeClient:
             f"var c = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
             f"if (!c) {{ return {{ok:false, error:'collection {collection_key} not found'}}; }} "
             "var ids = c.getChildItems(true); "
-            "var items = ids.map(id => Zotero.Items.get(id)).filter(i => i && i.isRegularItem && i.isRegularItem()); "
+            "var items = ids.map(id => Zotero.Items.get(id)).filter(i => i && !i.deleted && i.isRegularItem && i.isRegularItem()); "
             "var missing = []; "
             "for (var item of items) { "
             "  var aids = item.getAttachments(); "
             "  var hasPdf = false; "
             "  for (var aid of aids) { "
             "    var a = Zotero.Items.get(aid); "
-            "    if (a && a.attachmentContentType === 'application/pdf') { hasPdf = true; break; } "
+            "    if (a && !a.deleted && a.attachmentContentType === 'application/pdf') { hasPdf = true; break; } "
             "  } "
             "  if (!hasPdf) { "
             "    missing.push({key: item.key, title: item.getField('title'), DOI: item.getField('DOI') || ''}); "
@@ -562,19 +581,21 @@ class JSBridgeClient:
 
     # ── Search operations ─────────────────────────────────────────
 
-    def search_fulltext(self, query: str, *, limit: int = 10, library_id: int = 1) -> dict:
+    def search_fulltext(self, query: str, *, limit: int = 10, library_id: int = 1, trash: str = "exclude") -> dict:
         safe_query = query.replace("'", "\\'")
+        trash_filter = _trash_js(trash, "i")
         js = (
+            _DELETION_STATE_JS +
             f"var s = new Zotero.Search(); "
             f"s.libraryID = {library_id}; "
             f"s.addCondition('fulltextContent', 'contains', '{safe_query}'); "
             f"var ids = await s.search(); "
             f"var items = await Zotero.Items.getAsync(ids); "
-            f"return items.slice(0, {limit}).map(i => ({{key: i.key, title: i.getField('title'), date: i.getField('date')}}));"
+            f"return items.filter(i => {trash_filter}).slice(0, {limit}).map(i => ({{...deletionState(i), key: i.key, title: i.getField('title'), date: i.getField('date')}}));"
         )
         return self.execute_js(js, wait_seconds=8)
 
-    def search_annotations(self, query: str = "", *, colors: list[str] | None = None, limit: int = 20, library_id: int = 1) -> dict:
+    def search_annotations(self, query: str = "", *, colors: list[str] | None = None, limit: int = 20, library_id: int = 1, trash: str = "exclude") -> dict:
         if query:
             safe_q = query.replace("'", "\\'")
             search_cond = f"s.addCondition('annotationText', 'contains', '{safe_q}');"
@@ -585,18 +606,20 @@ class JSBridgeClient:
         if colors:
             color_list = json.dumps(colors)
             color_filter = f"{color_list}.includes(a.annotationColor)"
+        trash_filter = _trash_js(trash, "a")
 
         js = (
+            _DELETION_STATE_JS +
             f"var s = new Zotero.Search(); s.libraryID = {library_id}; "
             f"{search_cond} "
             f"var ids = await s.search(); "
             f"var annots = await Zotero.Items.getAsync(ids); "
-            f"var filtered = annots.filter(a => {color_filter}); "
+            f"var filtered = annots.filter(a => {color_filter} && {trash_filter}); "
             f"return filtered.slice(0, {limit}).map(a => {{ "
             f"var parent = Zotero.Items.get(a.parentItemID); "
             f"var grandparent = parent ? Zotero.Items.get(parent.parentItemID) : null; "
             f"var title = grandparent ? grandparent.getField('title').substring(0,60) : (parent ? parent.getField('title').substring(0,60) : ''); "
-            f"return {{type: a.annotationType, text: (a.annotationText || '').substring(0,200), "
+            f"return {{...deletionState(a), type: a.annotationType, text: (a.annotationText || '').substring(0,200), "
             f"comment: a.annotationComment || '', color: a.annotationColor || '', "
             f"page: a.annotationPageLabel || '', parentTitle: title}}; }});"
         )

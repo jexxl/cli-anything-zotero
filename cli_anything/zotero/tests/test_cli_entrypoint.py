@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import sysconfig
@@ -14,7 +15,7 @@ from unittest import mock
 
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
 from cli_anything.zotero.core import session as session_mod
-from cli_anything.zotero.zotero_cli import RootCliConfig, _handle_repl_builtin, dispatch, repl_help_text, run_repl
+from cli_anything.zotero.zotero_cli import RootCliConfig, _handle_repl_builtin, dispatch, emit_js, repl_help_text, run_repl
 from cli_anything.zotero.tests.test_core import write_docx_with_document_xml
 
 
@@ -83,6 +84,32 @@ class CliEntrypointTests(unittest.TestCase):
     def test_dispatch_uses_requested_prog_name(self):
         result = dispatch(["--help"], prog_name="zotero-cli")
         self.assertEqual(result, 0)
+
+    def test_emit_js_treats_legacy_error_strings_as_failure(self):
+        with mock.patch("cli_anything.zotero.zotero_cli.emit") as emit:
+            code = emit_js(None, {"ok": True, "data": "ERROR: item MISSING not found"})
+        self.assertEqual(code, 1)
+        self.assertEqual(emit.call_args.args[1]["code"], "ERROR")
+
+    def test_item_get_trash_modes(self):
+        conn = sqlite3.connect(self.env_paths["sqlite_path"])
+        try:
+            conn.execute("INSERT INTO deletedItems VALUES (4, '2026-09-01 10:00:00')")
+            conn.commit()
+        finally:
+            conn.close()
+
+        root_args = [
+            "--json",
+            "--data-dir", str(self.env_paths["data_dir"]),
+            "--profile-dir", str(self.env_paths["profile_dir"]),
+            "--executable", str(self.env_paths["executable"]),
+        ]
+        with mock.patch.dict("os.environ", {"CLI_ANYTHING_ZOTERO_STATE_DIR": str(Path(self.tmpdir.name) / "state")}, clear=False):
+            self.assertEqual(dispatch(root_args + ["item", "get", "REG67890"]), 1)
+            with mock.patch("click.echo") as echo:
+                self.assertEqual(dispatch(root_args + ["item", "get", "REG67890", "--trash", "only"]), 0)
+        self.assertTrue(json.loads(echo.call_args.args[0])["effectiveDeleted"])
 
     def test_force_installed_mode_requires_real_command(self):
         with tempfile.TemporaryDirectory() as tmpdir:

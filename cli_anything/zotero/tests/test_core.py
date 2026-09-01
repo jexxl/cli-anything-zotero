@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
@@ -891,6 +893,47 @@ class SQLiteInspectionTests(unittest.TestCase):
         notes = zotero_sqlite.fetch_item_notes(self.env["sqlite_path"], "REG12345")
         self.assertEqual(notes[0]["typeName"], "note")
         self.assertEqual(notes[0]["noteText"], "Example note")
+
+    def test_trash_visibility_ancestor_state_and_pdf_state(self):
+        with closing(sqlite3.connect(self.env["sqlite_path"])) as conn:
+            conn.execute("INSERT INTO deletedItems VALUES (4, '2026-09-01 10:00:00')")
+            conn.execute("INSERT INTO itemTypes VALUES (4, 'annotation', NULL, 1)")
+            conn.execute("INSERT INTO items VALUES (9, 4, '2026-01-01', '2026-01-02', '2026-01-02', 1, 'ANNOTKEY', 1, 1)")
+            conn.execute("INSERT INTO itemAnnotations VALUES (9, 8, 1, '', 'Text', '', '#ffd400', '1', '1', '{}', 0)")
+            conn.commit()
+
+        self.assertIsNone(zotero_sqlite.resolve_item(self.env["sqlite_path"], "REG67890"))
+        trashed = zotero_sqlite.resolve_item(self.env["sqlite_path"], "REG67890", trash="only")
+        self.assertEqual(
+            (trashed["deleted"], trashed["dateDeleted"], trashed["ancestorDeleted"], trashed["effectiveDeleted"]),
+            (True, "2026-09-01 10:00:00", False, True),
+        )
+        child = zotero_sqlite.fetch_item_attachments(self.env["sqlite_path"], "REG67890", trash="only")[0]
+        self.assertFalse(child["deleted"])
+        self.assertTrue(child["ancestorDeleted"])
+        self.assertTrue(child["effectiveDeleted"])
+        annotation = zotero_sqlite.resolve_item(self.env["sqlite_path"], "ANNOTKEY", trash="only")
+        self.assertFalse(annotation["deleted"])
+        self.assertTrue(annotation["ancestorDeleted"])
+        self.assertTrue(annotation["effectiveDeleted"])
+
+        collections = {row["key"]: row for row in zotero_sqlite.fetch_collections(self.env["sqlite_path"], library_id=1)}
+        self.assertEqual(
+            (collections["COLLAAAA"]["itemCount"], collections["COLLAAAA"]["activeItemCount"], collections["COLLAAAA"]["trashedItemCount"]),
+            (1, 1, 1),
+        )
+        self.assertEqual(len(zotero_sqlite.fetch_tag_items(self.env["sqlite_path"], "sample-tag", library_id=1)), 1)
+        self.assertEqual(len(zotero_sqlite.fetch_tag_items(self.env["sqlite_path"], "sample-tag", library_id=1, trash="include")), 2)
+
+        with closing(sqlite3.connect(self.env["sqlite_path"])) as conn:
+            conn.execute("INSERT INTO deletedItems VALUES (2, '2026-09-01 10:01:00')")
+            conn.commit()
+        parent = zotero_sqlite.resolve_item(self.env["sqlite_path"], "REG12345")
+        self.assertFalse(parent["hasPdf"])
+        self.assertTrue(parent["hasTrashedPdf"])
+        self.assertEqual([row["key"] for row in zotero_sqlite.fetch_item_children(self.env["sqlite_path"], "REG12345")], ["NOTEKEY"])
+        trashed_children = zotero_sqlite.fetch_item_children(self.env["sqlite_path"], "REG12345", trash="only")
+        self.assertEqual([row["key"] for row in trashed_children], ["ATTACHKEY"])
 
     def test_experimental_sqlite_write_helpers(self):
         created = zotero_sqlite.create_collection_record(self.env["sqlite_path"], name="Created Here", library_id=1, parent_collection_id=1)
@@ -1822,6 +1865,17 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertEqual(payload["parentItemKey"], "REG12345")
         self.assertEqual(payload["key"], "NEWNOTE1")
         self.assertEqual(payload["action"], "note_add")
+
+    def test_bridge_item_lists_apply_trash_visibility(self):
+        client = jsbridge.JSBridgeClient(port=23119)
+        response = {"ok": True, "data": []}
+        with mock.patch.object(client, "execute_js", return_value=response) as execute:
+            client.search_annotations("", trash="only")
+        code = execute.call_args.args[0]
+        self.assertIn("function deletionState", code)
+        self.assertIn("deletionState(a).effectiveDeleted", code)
+        with self.assertRaises(ValueError):
+            client.search_fulltext("query", trash="invalid")
 
     def test_item_context_aggregates_exports_and_links(self):
         with mock.patch.object(self.runtime, "local_api_available", True):
