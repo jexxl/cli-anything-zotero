@@ -35,12 +35,7 @@ def connect_readonly(sqlite_path: Path | str) -> sqlite3.Connection:
 
 
 def connect_writable(sqlite_path: Path | str) -> sqlite3.Connection:
-    path = Path(sqlite_path).resolve()
-    if not path.exists():
-        raise FileNotFoundError(f"Zotero database not found: {path}")
-    connection = sqlite3.connect(path, timeout=30.0)
-    connection.row_factory = sqlite3.Row
-    return connection
+    raise RuntimeError("Direct writes to zotero.sqlite are disabled; use the Zotero JS Bridge")
 
 
 def _as_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:

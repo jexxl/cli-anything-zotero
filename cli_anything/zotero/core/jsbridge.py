@@ -40,6 +40,11 @@ _RESULT_FILE = os.path.join(tempfile.gettempdir(), "zotero-cli-result.json")
 
 _LOCALE = os.environ.get("ZOTERO_LOCALE", "en")
 
+
+def _js(value: Any) -> str:
+    """Serialize Python values as JavaScript literals without hand escaping."""
+    return json.dumps(value, ensure_ascii=False)
+
 _DELETION_STATE_JS = (
     "function deletionState(i) { "
     "var p = i && i.parentItemID ? Zotero.Items.get(i.parentItemID) : null; "
@@ -338,22 +343,18 @@ class JSBridgeClient:
         abs_path = os.path.abspath(pdf_path)
         if not os.path.isfile(abs_path):
             return {"ok": False, "error": f"File not found: {abs_path}"}
-        # On Windows, abspath returns backslashes which break JS string literals
-        # when embedded directly (\t → TAB, \n → newline, etc.).
-        # Must double-escape backslashes for JS, and escape single quotes.
-        safe_path = abs_path.replace("\\", "\\\\").replace("'", "\\'")
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
-            f"var att = await Zotero.Attachments.importFromFile({{file: '{safe_path}', parentItemID: item.id}}); "
+            f"var key = {_js(item_key)}; var item = Zotero.Items.getByLibraryAndKey({library_id}, key); "
+            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + key}; } "
+            f"var att = await Zotero.Attachments.importFromFile({{file: {_js(abs_path)}, parentItemID: item.id}}); "
             f"return 'OK: ' + att.key + ' attached to ' + item.getField('title').substring(0,60);"
         )
         return self.execute_js(js, wait_seconds=4)
 
     def find_pdf(self, item_key: str, *, library_id: int = 1, timeout: int = 30) -> dict:
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, {_js(item_key)}); "
+            "if (!item) { return 'ERROR: item not found'; } "
             f"var att = await Zotero.Attachments.addAvailablePDF(item); "
             f"return att ? 'FOUND: ' + att.key : 'NOT_FOUND: no PDF available for ' + item.getField('title').substring(0,60);"
         )
@@ -363,8 +364,8 @@ class JSBridgeClient:
             return result
 
         check_js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, {_js(item_key)}); "
+            "if (!item) { return 'ERROR: item not found'; } "
             f"var aids = item.getAttachments(); "
             f"for (var id of aids) {{ var a = Zotero.Items.get(id); "
             f"  if (a && a.attachmentContentType === 'application/pdf') "
@@ -377,14 +378,11 @@ class JSBridgeClient:
     def update_item_fields(self, item_key: str, fields_dict: dict[str, str], *, library_id: int = 1) -> dict:
         if not fields_dict:
             return {"ok": False, "error": "No fields provided"}
-        set_lines = " ".join(
-            f"item.setField('{k}', '{v.replace(chr(39), chr(92) + chr(39))}');"
-            for k, v in fields_dict.items()
-        )
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
-            f"{set_lines} "
+            f"var input = {_js({'key': item_key, 'fields': fields_dict})}; "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, input.key); "
+            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + input.key}; } "
+            "for (var [field, value] of Object.entries(input.fields)) item.setField(field, value); "
             f"await item.saveTx(); "
             f"return 'OK: updated ' + item.getField('title').substring(0,60);"
         )
@@ -393,31 +391,59 @@ class JSBridgeClient:
     def manage_tags(self, item_key: str, add_tags: list[str], remove_tags: list[str], *, library_id: int = 1) -> dict:
         if not add_tags and not remove_tags:
             return {"ok": False, "error": "No tags to add or remove"}
-        tag_lines = ""
-        for t in add_tags:
-            safe = t.replace("'", "\\'")
-            tag_lines += f"item.addTag('{safe}'); "
-        for t in remove_tags:
-            safe = t.replace("'", "\\'")
-            tag_lines += f"item.removeTag('{safe}'); "
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
-            f"{tag_lines}"
+            f"var input = {_js({'key': item_key, 'add': add_tags, 'remove': remove_tags})}; "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, input.key); "
+            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + input.key}; } "
+            "for (var tag of input.add) item.addTag(tag); for (var tag of input.remove) item.removeTag(tag); "
             f"await item.saveTx(); "
             f"return 'OK: tags updated for ' + item.getField('title').substring(0,60);"
         )
         return self.execute_js(js, wait_seconds=4)
 
-    def delete_item(self, item_key: str, *, library_id: int = 1) -> dict:
+    def trash_item(self, item_key: str, *, library_id: int = 1) -> dict:
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
-            f"var title = item.getField('title').substring(0,60); "
-            f"await item.eraseTx(); "
-            f"return 'DELETED: ' + title;"
+            f"var key = {_js(item_key)}; var item = Zotero.Items.getByLibraryAndKey({library_id}, key); "
+            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + key}; } "
+            "await Zotero.Items.trashTx(item.id); "
+            "return {ok:true, action:'item_trash', key:item.key, deleted:true};"
         )
         return self.execute_js(js, wait_seconds=4)
+
+    def restore_item(self, item_key: str, *, library_id: int = 1) -> dict:
+        js = (
+            f"var key = {_js(item_key)}; var item = Zotero.Items.getByLibraryAndKey({library_id}, key); "
+            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + key}; } "
+            "item.deleted = false; await item.saveTx(); "
+            "return {ok:true, action:'item_restore', key:item.key, deleted:false};"
+        )
+        return self.execute_js(js, wait_seconds=4)
+
+    def erase_item(self, item_key: str, *, library_id: int = 1) -> dict:
+        js = (
+            f"var key = {_js(item_key)}; var item = Zotero.Items.getByLibraryAndKey({library_id}, key); "
+            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + key}; } "
+            "await item.eraseTx(); return {ok:true, action:'item_erase', key:key};"
+        )
+        return self.execute_js(js, wait_seconds=4)
+
+    def list_trash(self, *, item_type: str = "item", library_id: int = 1) -> dict:
+        js = (
+            f"var kind = {_js(item_type)}; var s = new Zotero.Search(); s.libraryID = {library_id}; "
+            "s.addCondition('deleted', 'true'); var ids = await s.search(); "
+            "var items = (await Zotero.Items.getAsync(ids)).filter(i => "
+            "kind === 'note' ? i.isNote() : kind === 'attachment' ? i.isAttachment() : i.isRegularItem()); "
+            "return {ok:true, action:'trash_list', count:items.length, items:items.map(i => "
+            "({key:i.key, itemType:Zotero.ItemTypes.getName(i.itemTypeID), title:i.getField('title'), deleted:!!i.deleted}))};"
+        )
+        return self.execute_js(js, wait_seconds=8)
+
+    def empty_trash(self, *, library_id: int = 1) -> dict:
+        js = (
+            f"var erased = await Zotero.Items.emptyTrash({library_id}); "
+            "return {ok:true, action:'trash_empty', erased:erased};"
+        )
+        return self.execute_js(js, wait_seconds=30)
 
     def find_duplicates(self, *, limit: int = 50, library_id: int = 1) -> dict:
         js = (
@@ -437,8 +463,8 @@ class JSBridgeClient:
         trash_filter = _trash_js(trash, "a")
         js = (
             _DELETION_STATE_JS +
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, {_js(item_key)}); "
+            "if (!item) { return 'ERROR: item not found'; } "
             f"if (item.isAttachment && item.isAttachment()) {{ "
             f"  var parent = Zotero.Items.get(item.parentItemID); "
             f"  if (!parent) {{ return 'ERROR: attachment has no parent item'; }} "
@@ -468,13 +494,12 @@ class JSBridgeClient:
         parts: list[str] = []
         if collection_key:
             parts.append(
-                f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
+                f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
                 f"if (col) {{ item.addToCollection(col.id); }}"
             )
         if tags:
             for t in tags:
-                safe = t.replace("'", "\\'")
-                parts.append(f"item.addTag('{safe}');")
+                parts.append(f"item.addTag({_js(t)});")
         if collection_key or tags:
             parts.append("await item.saveTx();")
         return " ".join(parts)
@@ -489,24 +514,24 @@ class JSBridgeClient:
 
         Callers should inspect ``data.ok`` (application-level), not only transport ``ok``.
         """
-        safe_doi = doi.replace("'", "\\'")
+        doi_js = _js(doi)
         post_import_js = self._build_post_import_js(collection_key, tags, library_id)
         js = (
             "try { "
             f"var translate = new Zotero.Translate.Search(); "
-            f"translate.setIdentifier({{DOI: '{safe_doi}'}}); "
+            f"translate.setIdentifier({{DOI: {doi_js}}}); "
             f"var translators = await translate.getTranslators(); "
             f"if (!translators || !translators.length) {{ "
-            f"  return {{ok:false, code:'NO_TRANSLATOR', error:'No DOI translators available for {safe_doi}', DOI:'{safe_doi}'}}; "
+            f"  return {{ok:false, code:'NO_TRANSLATOR', error:'No DOI translators available', DOI:{doi_js}}}; "
             f"}} "
             f"translate.setTranslator(translators); "
             f"var items = await translate.translate({{libraryID: {library_id}}}); "
             f"if (!items || !items.length) {{ "
-            f"  return {{ok:false, code:'TRANSLATOR_EMPTY', error:'No items returned from any translator for DOI {safe_doi}', DOI:'{safe_doi}'}}; "
+            f"  return {{ok:false, code:'TRANSLATOR_EMPTY', error:'No items returned from any translator', DOI:{doi_js}}}; "
             f"}} "
             f"var item = items[0]; "
             f"{post_import_js} "
-            f"return {{ok:true, code:'IMPORTED', key: item.key, title: item.getField('title'), DOI: item.getField('DOI') || '{safe_doi}', source:'zotero-translator'}}; "
+            f"return {{ok:true, code:'IMPORTED', key: item.key, title: item.getField('title'), DOI: item.getField('DOI') || {doi_js}, source:'zotero-translator'}}; "
             "} catch (e) { "
             "  return {ok:false, code:'TRANSLATOR_ERROR', error: (e && (e.message || e.toString && e.toString()) || String(e)), "
             "          name: e && e.name || null, stack: e && e.stack ? String(e.stack).slice(0,500) : null}; "
@@ -515,20 +540,20 @@ class JSBridgeClient:
         return self.execute_js(js, wait_seconds=45)
 
     def import_from_pmid(self, pmid: str, *, collection_key: str | None = None, tags: list[str] | None = None, library_id: int = 1) -> dict:
-        safe_pmid = pmid.replace("'", "\\'")
+        pmid_js = _js(pmid)
         post_import_js = self._build_post_import_js(collection_key, tags, library_id)
         js = (
             "try { "
             f"var translate = new Zotero.Translate.Search(); "
-            f"translate.setIdentifier({{PMID: '{safe_pmid}'}}); "
+            f"translate.setIdentifier({{PMID: {pmid_js}}}); "
             f"var translators = await translate.getTranslators(); "
             f"if (!translators || !translators.length) {{ "
-            f"  return {{ok:false, code:'NO_TRANSLATOR', error:'No PMID translators available for {safe_pmid}', PMID:'{safe_pmid}'}}; "
+            f"  return {{ok:false, code:'NO_TRANSLATOR', error:'No PMID translators available', PMID:{pmid_js}}}; "
             f"}} "
             f"translate.setTranslator(translators); "
             f"var items = await translate.translate({{libraryID: {library_id}}}); "
             f"if (!items || !items.length) {{ "
-            f"  return {{ok:false, code:'TRANSLATOR_EMPTY', error:'No items returned from any translator for PMID {safe_pmid}', PMID:'{safe_pmid}'}}; "
+            f"  return {{ok:false, code:'TRANSLATOR_EMPTY', error:'No items returned from any translator', PMID:{pmid_js}}}; "
             f"}} "
             f"var item = items[0]; "
             f"{post_import_js} "
@@ -542,11 +567,10 @@ class JSBridgeClient:
 
     def find_items_by_doi(self, doi: str, *, library_id: int = 1, limit: int = 20) -> dict:
         """Search library items by DOI field (via Zotero.Search)."""
-        safe_doi = doi.replace("'", "\\'")
         js = (
             f"var s = new Zotero.Search(); "
             f"s.libraryID = {library_id}; "
-            f"s.addCondition('DOI', 'is', '{safe_doi}'); "
+            f"s.addCondition('DOI', 'is', {_js(doi)}); "
             f"var ids = await s.search(); "
             f"var items = await Zotero.Items.getAsync(ids); "
             f"return items.filter(i => i.isRegularItem() && !i.deleted).slice(0, {int(limit)}).map(i => ({{"
@@ -559,8 +583,8 @@ class JSBridgeClient:
     def list_items_missing_pdf(self, collection_key: str, *, library_id: int = 1) -> dict:
         """Return regular items in a collection that lack a PDF attachment."""
         js = (
-            f"var c = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
-            f"if (!c) {{ return {{ok:false, error:'collection {collection_key} not found'}}; }} "
+            f"var c = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
+            "if (!c) { return {ok:false, error:'collection not found'}; } "
             "var ids = c.getChildItems(true); "
             "var items = ids.map(id => Zotero.Items.get(id)).filter(i => i && !i.deleted && i.isRegularItem && i.isRegularItem()); "
             "var missing = []; "
@@ -582,13 +606,12 @@ class JSBridgeClient:
     # ── Search operations ─────────────────────────────────────────
 
     def search_fulltext(self, query: str, *, limit: int = 10, library_id: int = 1, trash: str = "exclude") -> dict:
-        safe_query = query.replace("'", "\\'")
         trash_filter = _trash_js(trash, "i")
         js = (
             _DELETION_STATE_JS +
             f"var s = new Zotero.Search(); "
             f"s.libraryID = {library_id}; "
-            f"s.addCondition('fulltextContent', 'contains', '{safe_query}'); "
+            f"s.addCondition('fulltextContent', 'contains', {_js(query)}); "
             f"var ids = await s.search(); "
             f"var items = await Zotero.Items.getAsync(ids); "
             f"return items.filter(i => {trash_filter}).slice(0, {limit}).map(i => ({{...deletionState(i), key: i.key, title: i.getField('title'), date: i.getField('date')}}));"
@@ -597,14 +620,13 @@ class JSBridgeClient:
 
     def search_annotations(self, query: str = "", *, colors: list[str] | None = None, limit: int = 20, library_id: int = 1, trash: str = "exclude") -> dict:
         if query:
-            safe_q = query.replace("'", "\\'")
-            search_cond = f"s.addCondition('annotationText', 'contains', '{safe_q}');"
+            search_cond = f"s.addCondition('annotationText', 'contains', {_js(query)});"
         else:
             search_cond = "s.addCondition('itemType', 'is', 'annotation');"
 
         color_filter = "true"
         if colors:
-            color_list = json.dumps(colors)
+            color_list = _js(colors)
             color_filter = f"{color_list}.includes(a.annotationColor)"
         trash_filter = _trash_js(trash, "a")
 
@@ -629,22 +651,46 @@ class JSBridgeClient:
 
     def add_to_collection(self, item_key: str, collection_key: str, *, library_id: int = 1) -> dict:
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
-            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
-            f"if (!col) {{ return 'ERROR: collection {collection_key} not found'; }} "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, {_js(item_key)}); "
+            "if (!item) { return 'ERROR: item not found'; } "
+            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
+            "if (!col) { return 'ERROR: collection not found'; } "
             f"item.addToCollection(col.id); "
             f"await item.saveTx(); "
             f"return 'OK: added ' + item.getField('title').substring(0,60) + ' to ' + col.name;"
         )
         return self.execute_js(js, wait_seconds=5)
 
+    def move_to_collection(
+        self,
+        item_key: str,
+        collection_key: str,
+        *,
+        from_keys: list[str] | None = None,
+        all_other_collections: bool = False,
+        library_id: int = 1,
+    ) -> dict:
+        payload = _js({"item": item_key, "target": collection_key, "sources": from_keys or []})
+        js = (
+            f"var input = {payload}; var item = Zotero.Items.getByLibraryAndKey({library_id}, input.item); "
+            f"var target = Zotero.Collections.getByLibraryAndKey({library_id}, input.target); "
+            "if (!item || !target) return {ok:false, code:'NOT_FOUND', error:'Item or collection not found'}; "
+            "await Zotero.DB.executeTransaction(async function () { item.addToCollection(target.id); "
+            + (
+                "for (var id of item.getCollections()) if (id !== target.id) item.removeFromCollection(id); "
+                if all_other_collections
+                else "for (var key of input.sources) { var c = Zotero.Collections.getByLibraryAndKey(item.libraryID, key); if (c && c.id !== target.id) item.removeFromCollection(c.id); } "
+            )
+            + "await item.save(); }); return {ok:true, action:'item_move_to_collection', key:item.key, collection:target.key};"
+        )
+        return self.execute_js(js, wait_seconds=8)
+
     def remove_from_collection(self, item_key: str, collection_key: str, *, library_id: int = 1) -> dict:
         js = (
-            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, '{item_key}'); "
-            f"if (!item) {{ return 'ERROR: item {item_key} not found'; }} "
-            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
-            f"if (!col) {{ return 'ERROR: collection {collection_key} not found'; }} "
+            f"var item = Zotero.Items.getByLibraryAndKey({library_id}, {_js(item_key)}); "
+            "if (!item) { return 'ERROR: item not found'; } "
+            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
+            "if (!col) { return 'ERROR: collection not found'; } "
             f"item.removeFromCollection(col.id); "
             f"await item.saveTx(); "
             f"return 'OK: removed ' + item.getField('title').substring(0,50) + ' from ' + col.name;"
@@ -652,16 +698,15 @@ class JSBridgeClient:
         return self.execute_js(js, wait_seconds=4)
 
     def create_collection(self, name: str, *, parent_key: str | None = None, library_id: int = 1) -> dict:
-        safe_name = name.replace("'", "\\'")
         parent_js = ""
         if parent_key:
             parent_js = (
-                f"var parent = Zotero.Collections.getByLibraryAndKey({library_id}, '{parent_key}'); "
+                f"var parent = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(parent_key)}); "
                 f"if (parent) {{ col.parentID = parent.id; }} "
             )
         js = (
             f"var col = new Zotero.Collection(); "
-            f"col.name = '{safe_name}'; "
+            f"col.name = {_js(name)}; "
             f"col.libraryID = {library_id}; "
             f"{parent_js}"
             f"await col.saveTx(); "
@@ -671,8 +716,8 @@ class JSBridgeClient:
 
     def delete_collection(self, collection_key: str, *, delete_items: bool = False, library_id: int = 1) -> dict:
         js = (
-            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
-            f"if (!col) {{ return 'ERROR: collection {collection_key} not found'; }} "
+            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
+            "if (!col) { return 'ERROR: collection not found'; } "
             f"var name = col.name; "
             f"{'await col.eraseTx();' if delete_items else 'await col.eraseTx({deleteItems: false});'} "
             f"return 'DELETED: collection ' + name;"
@@ -682,18 +727,17 @@ class JSBridgeClient:
     def update_collection(self, collection_key: str, *, name: str | None = None, parent_key: str | None = None, library_id: int = 1) -> dict:
         set_lines = ""
         if name:
-            safe_name = name.replace("'", "\\'")
-            set_lines += f"col.name = '{safe_name}'; "
+            set_lines += f"col.name = {_js(name)}; "
         if parent_key:
             set_lines += (
-                f"var parent = Zotero.Collections.getByLibraryAndKey({library_id}, '{parent_key}'); "
+                f"var parent = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(parent_key)}); "
                 f"if (parent) {{ col.parentID = parent.id; }} "
             )
         if not set_lines:
             return {"ok": False, "data": None, "error": "No changes specified (use --name or --parent)"}
         js = (
-            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
-            f"if (!col) {{ return 'ERROR: collection {collection_key} not found'; }} "
+            f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
+            "if (!col) { return 'ERROR: collection not found'; } "
             f"{set_lines}"
             f"await col.saveTx(); "
             f"return 'OK: updated collection ' + col.name;"
@@ -702,8 +746,8 @@ class JSBridgeClient:
 
     def collection_stats(self, collection_key: str, *, library_id: int = 1) -> dict:
         js = (
-            f"var c = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
-            f"if (!c) {{ return 'ERROR: collection {collection_key} not found'; }} "
+            f"var c = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
+            "if (!c) { return 'ERROR: collection not found'; } "
             f"var ids = c.getChildItems(true); "
             f"var items = ids.map(id => Zotero.Items.get(id)).filter(i => i && !i.isAttachment() && !i.isNote()); "
             f"var total = items.length; "

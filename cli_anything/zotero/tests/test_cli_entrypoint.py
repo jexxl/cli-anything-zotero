@@ -764,26 +764,17 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn('"skipped_count": 1', result.stdout)
         self.assertEqual(len(attachment_calls), 1)
 
-    def test_experimental_collection_write_commands(self):
-        create = self.run_cli(["--json", "collection", "create", "Created By CLI", "--experimental"])
-        self.assertEqual(create.returncode, 0, msg=create.stderr)
-        self.assertIn('"action": "collection_create"', create.stdout)
+    def test_collection_writes_no_longer_offer_direct_sqlite_mode(self):
+        for command in (["collection", "create", "--help"], ["item", "add-to-collection", "--help"], ["item", "move-to-collection", "--help"]):
+            result = self.run_cli(command)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            self.assertNotIn("--experimental", result.stdout)
 
-        add = self.run_cli(["--json", "item", "add-to-collection", "REG12345", "COLLBBBB", "--experimental"])
-        self.assertEqual(add.returncode, 0, msg=add.stderr)
-        self.assertIn('"action": "item_add_to_collection"', add.stdout)
-
-        move = self.run_cli(
-            [
-                "--json",
-                "item",
-                "move-to-collection",
-                "REG67890",
-                "COLLAAAA",
-                "--from",
-                "COLLBBBB",
-                "--experimental",
-            ]
-        )
-        self.assertEqual(move.returncode, 0, msg=move.stderr)
-        self.assertIn('"action": "item_move_to_collection"', move.stdout)
+        item_help = self.run_cli(["item", "--help"])
+        trash_help = self.run_cli(["trash", "--help"])
+        self.assertIn("trash", item_help.stdout)
+        self.assertIn("restore", item_help.stdout)
+        self.assertIn("erase", item_help.stdout)
+        self.assertNotIn("delete", item_help.stdout)
+        self.assertIn("empty", trash_help.stdout)
+        self.assertIn("list", trash_help.stdout)

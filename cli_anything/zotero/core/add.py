@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -439,23 +440,23 @@ def add_file(
                 )
 
         # Standalone PDF attachment import via bridge
-        abs_path = str(source.resolve()).replace("\\", "\\\\").replace("'", "\\'")
-        title = source.stem.replace("'", "\\'")
+        payload_js = json.dumps(
+            {"path": str(source.resolve()), "title": source.stem, "collection": collection_key, "tags": tags or []},
+            ensure_ascii=False,
+        )
         js = (
-            f"var att = await Zotero.Attachments.importFromFile({{file: '{abs_path}'}}); "
+            f"var input = {payload_js}; var att = await Zotero.Attachments.importFromFile({{file: input.path}}); "
             f"if (!att) {{ return {{ok:false, error:'importFromFile returned empty'}}; }} "
-            f"att.setField('title', '{title}'); "
+            f"att.setField('title', input.title); "
             f"await att.saveTx(); "
         )
         if collection_key:
             js += (
-                f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, '{collection_key}'); "
+                f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, input.collection); "
                 f"if (col) {{ att.addToCollection(col.id); await att.saveTx(); }} "
             )
         if tags:
-            for t in tags:
-                safe = str(t).replace("'", "\\'")
-                js += f"att.addTag('{safe}'); "
+            js += "for (var tag of input.tags) att.addTag(tag); "
             js += "await att.saveTx(); "
         js += "return {ok:true, key: att.key, title: att.getField('title')};"
         transport = bridge.execute_js(js, wait_seconds=30)

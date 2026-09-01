@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
 
-from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_mod, docx_static, docx_zoterify, experimental, imports as imports_mod, jsbridge, notes as notes_mod, rendering, session as session_mod
+from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_mod, docx_static, docx_zoterify, imports as imports_mod, jsbridge, notes as notes_mod, rendering, session as session_mod
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
 from cli_anything.zotero.utils import openai_api, zotero_http, zotero_paths, zotero_sqlite
 
@@ -943,23 +943,9 @@ class SQLiteInspectionTests(unittest.TestCase):
         trashed_children = zotero_sqlite.fetch_item_children(self.env["sqlite_path"], "REG12345", trash="only")
         self.assertEqual([row["key"] for row in trashed_children], ["ATTACHKEY"])
 
-    def test_experimental_sqlite_write_helpers(self):
-        created = zotero_sqlite.create_collection_record(self.env["sqlite_path"], name="Created Here", library_id=1, parent_collection_id=1)
-        self.assertEqual(created["collectionName"], "Created Here")
-        self.assertTrue(Path(created["backupPath"]).exists())
-
-        added = zotero_sqlite.add_item_to_collection_record(self.env["sqlite_path"], item_id=1, collection_id=2)
-        self.assertTrue(Path(added["backupPath"]).exists())
-
-        moved = zotero_sqlite.move_item_between_collections_record(
-            self.env["sqlite_path"],
-            item_id=4,
-            target_collection_id=1,
-            source_collection_ids=[2],
-        )
-        self.assertTrue(Path(moved["backupPath"]).exists())
-        memberships = zotero_sqlite.fetch_item_collections(self.env["sqlite_path"], 4)
-        self.assertEqual([membership["collectionID"] for membership in memberships], [1])
+    def test_direct_sqlite_writes_are_disabled(self):
+        with self.assertRaisesRegex(RuntimeError, "Direct writes"):
+            zotero_sqlite.connect_writable(self.env["sqlite_path"])
 
 
 class SessionTests(unittest.TestCase):
@@ -1685,6 +1671,24 @@ class ImportCoreTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["move_attachments"], 1)
         self.assertIn("b", payload["summary"]["add_tags"])
 
+    def test_merge_uses_one_native_atomic_call(self):
+        from cli_anything.zotero.core import hygiene
+
+        calls = []
+
+        class FakeBridge:
+            def execute_js(self, code, **kwargs):
+                calls.append(code)
+                if len(calls) == 1:
+                    return {"ok": True, "data": {"ok": True, "keep": {"key": "KEEPKEY1"}, "others": [{"key": "OTHERKEY"}], "missing": [], "will": {}}}
+                return {"ok": True, "data": {"ok": True, "code": "MERGED", "keep": "KEEPKEY1", "merged": ["OTHERKEY"]}}
+
+        payload = hygiene.merge_items(FakeBridge(), "KEEPKEY1", ["OTHERKEY"], dry_run=False)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Zotero.Items.merge(keep, others)", calls[1])
+        self.assertNotIn("deleted = true", calls[1])
+
     def test_docx_cite_rejects_bad_mode(self):
         from cli_anything.zotero.core import docx_pipeline
 
@@ -1746,6 +1750,21 @@ class ImportCoreTests(unittest.TestCase):
                 self.assertTrue(Path(tmp, "audit.jsonl").is_file())
                 rows = audit_mod.tail(5)
                 self.assertEqual(rows[-1]["key"], "ABCDEFGH")
+
+    def test_write_audit_records_intent_and_result(self):
+        from cli_anything.zotero.core import audit as audit_mod
+        from cli_anything.zotero.zotero_cli import _audited_write
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict("os.environ", {"ZOTERO_CLI_AUDIT_DIR": tmp}, clear=False):
+                @_audited_write("test_write")
+                def operation(*, key):
+                    return 0
+
+                self.assertEqual(operation(key="ABCDEFGH"), 0)
+                rows = audit_mod.tail(5)
+        self.assertEqual([row["status"] for row in rows], ["intent", "success"])
+        self.assertEqual(rows[0]["key"], "ABCDEFGH")
 
     def test_add_url_routes_doi(self):
         from cli_anything.zotero.core import add as add_mod
@@ -1913,6 +1932,20 @@ class WorkflowCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.search_fulltext("query", trash="invalid")
 
+    def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
+        client = jsbridge.JSBridgeClient(port=23119)
+        response = {"ok": True, "data": {"ok": True}}
+        value = "quote ' slash \\ newline\n "
+        with mock.patch.object(client, "execute_js", return_value=response) as execute:
+            client.update_item_fields("REG12345", {"abstractNote": value})
+            self.assertIn(json.dumps(value, ensure_ascii=False), execute.call_args.args[0])
+            client.trash_item("REG12345")
+            self.assertIn("Zotero.Items.trashTx", execute.call_args.args[0])
+            client.restore_item("REG12345")
+            self.assertIn("deleted = false", execute.call_args.args[0])
+            client.erase_item("REG12345")
+            self.assertIn("eraseTx", execute.call_args.args[0])
+
     def test_item_context_aggregates_exports_and_links(self):
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.core.rendering.export_item", side_effect=[{"content": "@article{sample}"}, {"content": '{"id":"sample"}'}]):
@@ -1939,26 +1972,6 @@ class WorkflowCoreTests(unittest.TestCase):
                     payload = analysis.analyze_item(self.runtime, "REG12345", question="Summarize", model="gpt-test")
         create_response.assert_called_once()
         self.assertEqual(payload["answer"], "Analysis")
-
-    def test_experimental_commands_require_closed_zotero_and_update_db_copy(self):
-        with mock.patch.object(self.runtime, "connector_available", True):
-            with self.assertRaises(RuntimeError):
-                experimental.create_collection(self.runtime, "Blocked")
-
-        with mock.patch.object(self.runtime, "connector_available", False):
-            created = experimental.create_collection(self.runtime, "Created")
-            self.assertEqual(created["action"], "collection_create")
-
-            added = experimental.add_item_to_collection(self.runtime, "REG12345", "COLLBBBB")
-            self.assertEqual(added["action"], "item_add_to_collection")
-
-            moved = experimental.move_item_to_collection(
-                self.runtime,
-                "REG67890",
-                "COLLAAAA",
-                from_refs=["COLLBBBB"],
-            )
-        self.assertEqual(moved["action"], "item_move_to_collection")
 
     def test_rendering_uses_group_library_local_api_scope(self):
         with mock.patch.object(self.runtime, "local_api_available", True):

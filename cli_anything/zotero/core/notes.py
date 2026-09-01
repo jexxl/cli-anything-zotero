@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 import uuid
 from pathlib import Path
@@ -138,17 +139,16 @@ def add_note(
         content = text or ""
 
     note_html = _normalize_note_html(content, fmt)
-    safe_html = note_html.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "")
     library_id = parent_item.get("libraryID", 1)
     parent_key = parent_item["key"]
 
     js = (
-        f"var parent = Zotero.Items.getByLibraryAndKey({library_id}, '{parent_key}'); "
+        f"var parent = Zotero.Items.getByLibraryAndKey({library_id}, {json.dumps(parent_key, ensure_ascii=False)}); "
         f"if (!parent) {{ return 'ERROR: parent item not found'; }} "
         f"var note = new Zotero.Item('note'); "
         f"note.libraryID = {library_id}; "
         f"note.parentItemID = parent.id; "
-        f"note.setNote('{safe_html}'); "
+        f"note.setNote({json.dumps(note_html, ensure_ascii=False)}); "
         f"await note.saveTx(); "
         f"return {{key: note.key, itemID: note.id, title: parent.getField('title').substring(0,60)}};"
     )

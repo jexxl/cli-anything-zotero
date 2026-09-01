@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from typing import Any
@@ -439,51 +440,33 @@ def merge_items(
             dry_run=False,
         )
 
-    results = []
-    for other in merge_keys:
-        js = (
-            f"var keep = Zotero.Items.getByLibraryAndKey({library_id}, '{keep_key}'); "
-            f"var other = Zotero.Items.getByLibraryAndKey({library_id}, '{other}'); "
-            f"if (!keep || !other) {{ return {{ok:false, error:'item not found', keep:'{keep_key}', other:'{other}'}}; }} "
-            # move child attachments/notes
-            "var childIDs = other.getAttachments().concat(other.getNotes ? other.getNotes() : []); "
-            "var moved = 0; "
-            "for (var cid of childIDs) { var child = Zotero.Items.get(cid); "
-            "  if (!child) continue; child.parentItemID = keep.id; await child.saveTx(); moved++; } "
-            # collections
-            "var cols = other.getCollections(); "
-            "for (var col of cols) { keep.addToCollection(col); } "
-            # tags
-            "var tags = other.getTags(); "
-            "for (var t of tags) { keep.addTag(t.tag || t); } "
-            "await keep.saveTx(); "
-            # trash other
-            "other.deleted = true; await other.saveTx(); "
-            "return {ok:true, keep: keep.key, other: other.key, moved_children: moved};"
-        )
-        transport = bridge.execute_js(js, wait_seconds=30)
-        data = transport.get("data") if transport.get("ok") else None
-        results.append(
-            {
-                "other": other,
-                "ok": bool(isinstance(data, dict) and data.get("ok")),
-                "result": data,
-                "error": None if transport.get("ok") else transport.get("error"),
-            }
-        )
-
-    succeeded = sum(1 for r in results if r["ok"])
-    ok = succeeded == len(results)
+    payload = json.dumps({"keep": keep_key, "merge": merge_keys}, ensure_ascii=False)
+    js = (
+        f"var input = {payload}; var keep = Zotero.Items.getByLibraryAndKey({library_id}, input.keep); "
+        f"var others = input.merge.map(k => Zotero.Items.getByLibraryAndKey({library_id}, k)); "
+        "var all = [keep].concat(others); "
+        "if (all.some(i => !i)) return {ok:false, code:'ITEM_NOT_FOUND', error:'One or more items were not found'}; "
+        "if (all.some(i => i.deleted)) return {ok:false, code:'ITEM_TRASHED', error:'Trashed items cannot be merged'}; "
+        "if (all.some(i => !i.isRegularItem())) return {ok:false, code:'NOT_REGULAR_ITEM', error:'Only regular items can be merged'}; "
+        "if (all.some(i => i.libraryID !== keep.libraryID)) return {ok:false, code:'LIBRARY_MISMATCH', error:'Items must share a library'}; "
+        "if (all.some(i => !i.isEditable())) return {ok:false, code:'NOT_EDITABLE', error:'All items must be editable'}; "
+        "await Zotero.Items.merge(keep, others); "
+        "return {ok:true, code:'MERGED', keep:keep.key, merged:input.merge};"
+    )
+    transport = bridge.execute_js(js, wait_seconds=60)
+    data = transport.get("data") if transport.get("ok") else None
+    ok = bool(isinstance(data, dict) and data.get("ok"))
     return result_payload(
         action="item_merge",
         ok=ok,
-        status="success" if ok else ("partial_success" if succeeded else "error"),
-        code="MERGED" if ok else "MERGE_PARTIAL",
+        status="success" if ok else "error",
+        code=(data or {}).get("code", "BRIDGE_ERROR") if isinstance(data, dict) else "BRIDGE_ERROR",
         keep=keep_key,
         merge=merge_keys,
         dry_run=False,
         preview_summary=preview.get("summary"),
-        results=results,
-        succeeded=succeeded,
-        failed=len(results) - succeeded,
+        result=data,
+        error=(data or {}).get("error") if isinstance(data, dict) else transport.get("error"),
+        succeeded=len(merge_keys) if ok else 0,
+        failed=0 if ok else len(merge_keys),
     )

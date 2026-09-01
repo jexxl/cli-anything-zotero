@@ -4,13 +4,14 @@ import json
 import shlex
 import sys
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
 import click
 
 from cli_anything.zotero import __version__
-from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_tools, docx_static, docx_zoterify, experimental, imports, jsbridge, metrics, notes, rendering, semantic, session as session_mod
+from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_tools, docx_static, docx_zoterify, imports, jsbridge, metrics, notes, rendering, semantic, session as session_mod
 from cli_anything.zotero.utils import zotero_paths, zotero_sqlite
 from cli_anything.zotero.utils.repl_skin import ReplSkin
 
@@ -289,6 +290,27 @@ def _maybe_audit(payload: Any) -> None:
         pass
 
 
+def _audited_write(action: str):
+    """Record write intent and final command status in the shared audit log."""
+    def decorate(func):
+        @wraps(func)
+        def wrapped(*args, **kwargs):
+            from cli_anything.zotero.core import audit as audit_mod
+
+            fields = {k: v for k, v in kwargs.items() if k not in {"text", "code"}}
+            audit_mod.log_event(action, status="intent", **fields)
+            try:
+                result = func(*args, **kwargs)
+            except Exception as exc:
+                audit_mod.log_event(action, ok=False, status="error", error=str(exc))
+                raise
+            ok = result in (None, 0)
+            audit_mod.log_event(action, ok=ok, status="success" if ok else "error", exit_code=result)
+            return result
+        return wrapped
+    return decorate
+
+
 def emit(ctx: click.Context | None, data: Any, *, message: str = "") -> None:
     _maybe_audit(data)
     if root_json_output(ctx):
@@ -360,14 +382,6 @@ def _print_collection_tree(nodes: list[dict[str, Any]], level: int = 0) -> None:
     for node in nodes:
         click.echo(f"{prefix}- {node['collectionName']} [{node['collectionID']}]")
         _print_collection_tree(node.get("children", []), level + 1)
-
-
-def _require_experimental_flag(enabled: bool, command_name: str) -> None:
-    if not enabled:
-        raise click.ClickException(
-            f"`{command_name}` is experimental and writes directly to zotero.sqlite. "
-            "Pass --experimental to continue."
-        )
 
 
 def _normalize_session_library(runtime: discovery.RuntimeContext, library_ref: str) -> int:
@@ -471,6 +485,7 @@ def app_launch(ctx: click.Context, wait_timeout: int) -> int:
 @click.option("--launch", "launch_after_enable", is_flag=True, help="Launch Zotero and verify connector + Local API after enabling.")
 @click.option("--wait-timeout", default=30, show_default=True, type=int)
 @click.pass_context
+@_audited_write("app_enable_local_api")
 def app_enable_local_api(ctx: click.Context, launch_after_enable: bool, wait_timeout: int) -> int:
     payload = imports.enable_local_api(current_runtime(ctx), launch=launch_after_enable, wait_timeout=wait_timeout)
     ctx.find_root().obj["runtime"] = None
@@ -490,6 +505,7 @@ def app_ping(ctx: click.Context) -> int:
 
 @app.command("install-plugin")
 @click.pass_context
+@_audited_write("app_install_plugin")
 def app_install_plugin(ctx: click.Context) -> int:
     """Install the CLI Bridge plugin into Zotero.
 
@@ -721,6 +737,7 @@ def app_check_update(ctx: click.Context) -> int:
 
 @app.command("uninstall-plugin")
 @click.pass_context
+@_audited_write("app_uninstall_plugin")
 def app_uninstall_plugin(ctx: click.Context) -> int:
     """Remove the CLI Bridge plugin from Zotero (requires Zotero restart)."""
     runtime = current_runtime(ctx)
@@ -819,35 +836,24 @@ def collection_use_selected(ctx: click.Context) -> int:
 @collection.command("create")
 @click.argument("name")
 @click.option("--parent", "parent_ref", default=None, help="Parent collection key.")
-@click.option("--experimental", "experimental_mode", is_flag=True, help="Force experimental direct SQLite write mode (requires Zotero closed).")
 @click.pass_context
+@_audited_write("collection_create")
 def collection_create_command(
     ctx: click.Context,
     name: str,
     parent_ref: str | None,
-    experimental_mode: bool,
 ) -> int:
-    runtime = current_runtime(ctx)
-    if experimental_mode:
-        emit(
-            ctx,
-            experimental.create_collection(
-                runtime, name, parent_ref=parent_ref, session=current_session(),
-            ),
-        )
+    result = current_bridge(ctx).create_collection(
+        name, parent_key=parent_ref, library_id=session_mod.session_library_id(current_session()),
+    )
+    if not result.get("ok", True):
+        raise RuntimeError(result.get("error", "Failed to create collection"))
+    data = result.get("data", result)
+    if isinstance(data, dict):
+        data["action"] = "collection_create"
+        emit(ctx, data)
     else:
-        # Prefer JS Bridge (works while Zotero is running)
-        result = current_bridge(ctx).create_collection(
-            name, parent_key=parent_ref, library_id=session_mod.session_library_id(current_session()),
-        )
-        if not result.get("ok", True):
-            raise RuntimeError(result.get("error", "Failed to create collection"))
-        data = result.get("data", result)
-        if isinstance(data, dict):
-            data["action"] = "collection_create"
-            emit(ctx, data)
-        else:
-            emit(ctx, result, message=f"OK: created collection {name}")
+        emit(ctx, result, message=f"OK: created collection {name}")
     return 0
 
 
@@ -856,6 +862,7 @@ def collection_create_command(
 @click.option("--timeout-per-item", default=45, show_default=True, type=int, help="Seconds to wait for each item's PDF lookup.")
 @click.option("--limit", default=None, type=int, help="Only process the first N items missing PDFs.")
 @click.pass_context
+@_audited_write("collection_find_pdfs")
 def collection_find_pdfs_command(
     ctx: click.Context,
     collection_key: str,
@@ -891,6 +898,7 @@ def collection_find_pdfs_command(
 @click.option("--resume", is_flag=True, help="Skip keys completed in prior --resume runs.")
 @click.option("--reset-resume", is_flag=True, help="Clear resume state for this collection before running.")
 @click.pass_context
+@_audited_write("collection_fetch_pdfs")
 def collection_fetch_pdfs_command(
     ctx: click.Context,
     collection_key: str,
@@ -946,6 +954,7 @@ def collection_stats_command(ctx: click.Context, collection_key: str) -> int:
 @click.argument("collection_key")
 @click.argument("item_key")
 @click.pass_context
+@_audited_write("collection_remove_item")
 def collection_remove_item_command(ctx: click.Context, collection_key: str, item_key: str) -> int:
     """Remove an item from a collection (item is NOT deleted)."""
     result = current_bridge(ctx).remove_from_collection(item_key, collection_key)
@@ -957,6 +966,7 @@ def collection_remove_item_command(ctx: click.Context, collection_key: str, item
 @click.option("--delete-items", is_flag=True, help="Also delete all items in the collection.")
 @click.option("--confirm", is_flag=True, required=True, help="Required to confirm deletion.")
 @click.pass_context
+@_audited_write("collection_delete")
 def collection_delete_command(ctx: click.Context, collection_key: str, delete_items: bool, confirm: bool) -> int:
     """Delete a collection (via JS bridge). Requires --confirm."""
     result = current_bridge(ctx).delete_collection(collection_key, delete_items=delete_items)
@@ -968,6 +978,7 @@ def collection_delete_command(ctx: click.Context, collection_key: str, delete_it
 @click.option("--name", help="New collection name.")
 @click.option("--parent", "parent_key", help="Move under this parent collection key.")
 @click.pass_context
+@_audited_write("collection_update")
 def collection_rename_command(ctx: click.Context, collection_key: str, name: str | None, parent_key: str | None) -> int:
     """Rename or move a collection (via JS bridge)."""
     result = current_bridge(ctx).update_collection(collection_key, name=name, parent_key=parent_key)
@@ -978,6 +989,7 @@ def collection_rename_command(ctx: click.Context, collection_key: str, name: str
 @click.argument("code")
 @click.option("--wait", default=3, help="Seconds to wait for execution.")
 @click.pass_context
+@_audited_write("js_execute")
 def js_command(ctx: click.Context, code: str, wait: int) -> int:
     """Execute arbitrary JavaScript in Zotero's JS console (via JS bridge)."""
     result = current_bridge(ctx).execute_js(code, wait_seconds=wait)
@@ -986,6 +998,7 @@ def js_command(ctx: click.Context, code: str, wait: int) -> int:
 
 @cli.command("sync")
 @click.pass_context
+@_audited_write("sync")
 def sync_command(ctx: click.Context) -> int:
     """Trigger a Zotero sync operation (via JS bridge)."""
     result = current_bridge(ctx).trigger_sync()
@@ -1094,6 +1107,7 @@ def item_file_command(ctx: click.Context, ref: str | None) -> int:
 @click.argument("item_key")
 @click.argument("pdf_path", type=click.Path(exists=True))
 @click.pass_context
+@_audited_write("item_attach")
 def item_attach_command(ctx: click.Context, item_key: str, pdf_path: str) -> int:
     """Attach a local PDF file to an existing Zotero item (via JS bridge)."""
     from cli_anything.zotero.core.results import exit_code_for, result_payload
@@ -1119,6 +1133,7 @@ def item_attach_command(ctx: click.Context, item_key: str, pdf_path: str) -> int
 @click.argument("item_key")
 @click.option("--timeout", default=30, help="Seconds to wait for PDF download (default: 30).")
 @click.pass_context
+@_audited_write("item_find_pdf")
 def item_find_pdf_command(ctx: click.Context, item_key: str, timeout: int) -> int:
     """Trigger Zotero's 'Find Available PDF' for a single item (via JS bridge)."""
     from cli_anything.zotero.core.results import exit_code_for, result_payload
@@ -1170,6 +1185,7 @@ def item_find_pdf_command(ctx: click.Context, item_key: str, timeout: int) -> in
 @click.option("--zotero-timeout", default=45, show_default=True, type=int)
 @click.option("--download-timeout", default=45, show_default=True, type=int)
 @click.pass_context
+@_audited_write("item_fetch_pdf")
 def item_fetch_pdf_command(
     ctx: click.Context,
     item_key: str,
@@ -1237,6 +1253,7 @@ def item_similar_command(ctx: click.Context, item_key: str, top_k: int, min_scor
 
 @item.command("build-index")
 @click.pass_context
+@_audited_write("item_build_index")
 def item_build_index_command(ctx: click.Context) -> int:
     """Build the semantic search vector index from your Zotero library."""
     runtime = current_runtime(ctx)
@@ -1248,6 +1265,7 @@ def item_build_index_command(ctx: click.Context) -> int:
 @click.argument("item_key")
 @click.option("--field", "fields", multiple=True, help="Field to update as key=value. Repeatable.")
 @click.pass_context
+@_audited_write("item_update")
 def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ...]) -> int:
     """Update metadata fields on an existing Zotero item (via JS bridge)."""
     fields_dict: dict[str, str] = {}
@@ -1267,6 +1285,7 @@ def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ..
 @click.option("--add", "add_tags", multiple=True, help="Tag to add. Repeatable.")
 @click.option("--remove", "remove_tags", multiple=True, help="Tag to remove. Repeatable.")
 @click.pass_context
+@_audited_write("item_tag")
 def item_tag_command(ctx: click.Context, item_key: str, add_tags: tuple[str, ...], remove_tags: tuple[str, ...]) -> int:
     """Add or remove tags on an existing Zotero item (via JS bridge)."""
     if not add_tags and not remove_tags:
@@ -1371,16 +1390,10 @@ def item_analyze_command(
 @item.command("add-to-collection")
 @click.argument("item_ref")
 @click.argument("collection_ref")
-@click.option("--experimental", "experimental_mode", is_flag=True, help="Force experimental direct SQLite write mode (Zotero must be closed).")
 @click.pass_context
-def item_add_to_collection_command(ctx: click.Context, item_ref: str, collection_ref: str, experimental_mode: bool) -> int:
-    runtime = current_runtime(ctx)
-    if experimental_mode:
-        emit(ctx, experimental.add_item_to_collection(runtime, item_ref, collection_ref, session=current_session()))
-    else:
-        result = current_bridge(ctx).add_to_collection(item_ref, collection_ref)
-        emit_js(ctx, result)
-    return 0
+@_audited_write("item_add_to_collection")
+def item_add_to_collection_command(ctx: click.Context, item_ref: str, collection_ref: str) -> int:
+    return emit_js(ctx, current_bridge(ctx).add_to_collection(item_ref, collection_ref))
 
 
 @item.command("move-to-collection")
@@ -1388,29 +1401,25 @@ def item_add_to_collection_command(ctx: click.Context, item_ref: str, collection
 @click.argument("collection_ref")
 @click.option("--from", "from_refs", multiple=True, help="Source collection ID or key. Repeatable.")
 @click.option("--all-other-collections", is_flag=True, help="Remove the item from all other collections after adding the target.")
-@click.option("--experimental", "experimental_mode", is_flag=True, help="Acknowledge experimental direct SQLite write mode.")
 @click.pass_context
+@_audited_write("item_move_to_collection")
 def item_move_to_collection_command(
     ctx: click.Context,
     item_ref: str,
     collection_ref: str,
     from_refs: tuple[str, ...],
     all_other_collections: bool,
-    experimental_mode: bool,
 ) -> int:
-    _require_experimental_flag(experimental_mode, "item move-to-collection")
-    emit(
+    return emit_js(
         ctx,
-        experimental.move_item_to_collection(
-            current_runtime(ctx),
+        current_bridge(ctx).move_to_collection(
             item_ref,
             collection_ref,
-            from_refs=list(from_refs),
+            from_keys=list(from_refs),
             all_other_collections=all_other_collections,
-            session=current_session(),
+            library_id=session_mod.session_library_id(current_session()),
         ),
     )
-    return 0
 
 
 @item.command("search-fulltext")
@@ -1471,19 +1480,32 @@ def item_metrics_command(ctx: click.Context, ref: str, is_pmid: bool) -> int:
     return 1 if "error" in result else 0
 
 
-@item.command("delete")
+@item.command("trash")
 @click.argument("item_key")
-@click.option("--confirm", is_flag=True, help="Confirm deletion. Required to prevent accidental deletions.")
 @click.pass_context
-def item_delete_command(ctx: click.Context, item_key: str, confirm: bool) -> int:
-    """Delete a Zotero item permanently (via JS bridge)."""
-    if not confirm:
-        raise click.ClickException(
-            f"Deleting item '{item_key}' is irreversible. "
-            "Pass --confirm to proceed."
-        )
-    result = current_bridge(ctx).delete_item(item_key)
-    return emit_js(ctx, result)
+@_audited_write("item_trash")
+def item_trash_command(ctx: click.Context, item_key: str) -> int:
+    """Move an item to Zotero's trash."""
+    return emit_js(ctx, current_bridge(ctx).trash_item(item_key))
+
+
+@item.command("restore")
+@click.argument("item_key")
+@click.pass_context
+@_audited_write("item_restore")
+def item_restore_command(ctx: click.Context, item_key: str) -> int:
+    """Restore an item from Zotero's trash."""
+    return emit_js(ctx, current_bridge(ctx).restore_item(item_key))
+
+
+@item.command("erase")
+@click.argument("item_key")
+@click.option("--confirm", is_flag=True, required=True, help="Required for permanent deletion.")
+@click.pass_context
+@_audited_write("item_erase")
+def item_erase_command(ctx: click.Context, item_key: str, confirm: bool) -> int:
+    """Permanently erase an item. Requires --confirm."""
+    return emit_js(ctx, current_bridge(ctx).erase_item(item_key))
 
 
 @item.command("duplicates")
@@ -1534,6 +1556,7 @@ def item_duplicates_command(ctx: click.Context, by: str, limit: int) -> int:
 @click.argument("merge_keys", nargs=-1, required=True)
 @click.option("--dry-run/--confirm", default=True, show_default=True, help="Default dry-run; pass --confirm to apply.")
 @click.pass_context
+@_audited_write("item_merge")
 def item_merge_command(ctx: click.Context, keep_key: str, merge_keys: tuple[str, ...], dry_run: bool) -> int:
     """Merge items into keep_key (move children, union tags/collections, trash others)."""
     from cli_anything.zotero.core import hygiene
@@ -1549,6 +1572,35 @@ def item_merge_command(ctx: click.Context, keep_key: str, merge_keys: tuple[str,
     )
     emit(ctx, payload)
     return exit_code_for(payload)
+
+
+@cli.group()
+def trash() -> None:
+    """Inspect and empty Zotero's trash."""
+
+
+@trash.command("list")
+@click.option("--type", "item_type", type=click.Choice(["item", "note", "attachment"]), default="item", show_default=True)
+@click.pass_context
+def trash_list_command(ctx: click.Context, item_type: str) -> int:
+    return emit_js(
+        ctx,
+        current_bridge(ctx).list_trash(
+            item_type=item_type,
+            library_id=session_mod.session_library_id(current_session()),
+        ),
+    )
+
+
+@trash.command("empty")
+@click.option("--confirm", is_flag=True, required=True, help="Required for permanent deletion.")
+@click.pass_context
+@_audited_write("trash_empty")
+def trash_empty_command(ctx: click.Context, confirm: bool) -> int:
+    return emit_js(
+        ctx,
+        current_bridge(ctx).empty_trash(library_id=session_mod.session_library_id(current_session())),
+    )
 
 
 @cli.group()
@@ -1692,6 +1744,7 @@ def docx_zoterify_preflight(ctx: click.Context, path: str, sample_limit: int, sk
 @click.option("--force", is_flag=True, help="Overwrite the output file if it already exists.")
 @click.option("--experimental", is_flag=True, help="Enable the unstable Zotero transfer-DOCX experiment.")
 @click.pass_context
+@_audited_write("docx_prepare_zotero_import")
 def docx_prepare_zotero_import(
     ctx: click.Context,
     path: str,
@@ -1765,6 +1818,7 @@ def docx_doctor(ctx: click.Context, backend: str) -> int:
 @click.option("--force", is_flag=True, help="Overwrite the output file if it already exists.")
 @click.option("--debug-dir", type=click.Path(file_okay=False, path_type=Path), help="Optional directory for zoterify debug JSON artifacts.")
 @click.pass_context
+@_audited_write("docx_zoterify")
 def docx_zoterify_command(
     ctx: click.Context,
     path: str,
@@ -1794,6 +1848,7 @@ def docx_zoterify_command(
 @click.option("--force", is_flag=True, help="Overwrite the output file if it already exists.")
 @click.option("--debug-dir", type=click.Path(file_okay=False, path_type=Path), help="Optional directory for zoterify debug JSON artifacts.")
 @click.pass_context
+@_audited_write("docx_insert_citations")
 def docx_insert_citations_command(
     ctx: click.Context,
     path: str,
@@ -1819,6 +1874,7 @@ def docx_insert_citations_command(
 @click.option("--bibliography", type=click.Choice(["auto", "none"]), default=docx_static.DEFAULT_BIBLIOGRAPHY, show_default=True, help="Whether to append a static bibliography.")
 @click.option("--force", is_flag=True, help="Overwrite the output file if it already exists.")
 @click.pass_context
+@_audited_write("docx_render_citations")
 def docx_render_citations_command(
     ctx: click.Context,
     path: str,
@@ -1863,6 +1919,7 @@ def docx_render_citations_command(
 @click.option("--open/--no-open", "open_document", default=True, show_default=True, help="Open LibreOffice for dynamic mode.")
 @click.option("--debug-dir", type=click.Path(file_okay=False, path_type=Path), help="Optional debug artifacts dir (dynamic mode).")
 @click.pass_context
+@_audited_write("docx_cite")
 def docx_cite_command(
     ctx: click.Context,
     path: str,
@@ -1943,6 +2000,7 @@ def export_group() -> None:
 @click.option("--format", "fmt", type=click.Choice(["bibtex", "biblatex"]), default="bibtex", show_default=True)
 @click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path), help="Output .bib file path.")
 @click.pass_context
+@_audited_write("export_bib")
 def export_bib_command(ctx: click.Context, items: str | None, collection_ref: str | None, fmt: str, output: Path) -> int:
     """Export real Zotero items to a standalone BibTeX/BibLaTeX file."""
     if bool(items) == bool(collection_ref):
@@ -2010,6 +2068,7 @@ def add_group() -> None:
 @click.option("--fetch-pdf/--no-fetch-pdf", default=False, show_default=True, help="Also run PDF cascade after import.")
 @click.option("--pdf-sources", default="zotero,unpaywall,epmc,biorxiv,arxiv", show_default=True)
 @click.pass_context
+@_audited_write("add_doi")
 def add_doi_command(
     ctx: click.Context,
     doi: str,
@@ -2048,6 +2107,7 @@ def add_doi_command(
 @click.option("--fetch-pdf/--no-fetch-pdf", default=True, show_default=True)
 @click.option("--pdf-sources", default="zotero,arxiv,unpaywall", show_default=True)
 @click.pass_context
+@_audited_write("add_arxiv")
 def add_arxiv_command(
     ctx: click.Context,
     arxiv_id: str,
@@ -2082,6 +2142,7 @@ def add_arxiv_command(
 @click.option("--tag", "tags", multiple=True)
 @click.option("--if-exists", type=click.Choice(["file", "skip", "duplicate"]), default="file", show_default=True)
 @click.pass_context
+@_audited_write("add_file")
 def add_file_command(
     ctx: click.Context,
     path: str,
@@ -2111,6 +2172,7 @@ def add_file_command(
 @click.option("--collection", "collection_key", default=None)
 @click.option("--tag", "tags", multiple=True)
 @click.pass_context
+@_audited_write("add_bibtex")
 def add_bibtex_command(
     ctx: click.Context,
     path: str,
@@ -2139,6 +2201,7 @@ def add_bibtex_command(
 @click.option("--fetch-pdf/--no-fetch-pdf", default=False, show_default=True)
 @click.option("--pdf-sources", default="zotero,unpaywall,epmc,biorxiv,arxiv", show_default=True)
 @click.pass_context
+@_audited_write("add_url")
 def add_url_command(
     ctx: click.Context,
     url: str,
@@ -2183,6 +2246,7 @@ def import_group() -> None:
 @click.option("--connector-timeout", default=120, show_default=True, type=int, help="Timeout in seconds for connector/import HTTP calls.")
 @click.option("--split-bib/--no-split-bib", default=True, show_default=True, help="Auto-split multi-entry BibTeX into per-entry imports.")
 @click.pass_context
+@_audited_write("import_file")
 def import_file_command(
     ctx: click.Context,
     path: str,
@@ -2217,6 +2281,7 @@ def import_file_command(
 @click.option("--attachment-delay-ms", default=0, show_default=True, type=int, help="Default delay before each URL attachment download.")
 @click.option("--attachment-timeout", default=60, show_default=True, type=int, help="Default timeout in seconds for attachment download/upload.")
 @click.pass_context
+@_audited_write("import_json")
 def import_json_command(
     ctx: click.Context,
     path: str,
@@ -2254,6 +2319,7 @@ def import_json_command(
 @click.option("--translator/--no-translator", "prefer_translator", default=True, show_default=True, help="Try Zotero DOI translator before Crossref BibTeX fallback.")
 @click.option("--connector-timeout", default=120, show_default=True, type=int, help="Timeout for Crossref→connector fallback import.")
 @click.pass_context
+@_audited_write("import_doi")
 def import_doi_command(
     ctx: click.Context,
     doi: str,
@@ -2307,6 +2373,7 @@ def import_doi_command(
 @click.option("--collection", "collection_key", default=None, help="Collection key to add the imported item to.")
 @click.option("--tag", "tags", multiple=True, help="Tag to apply after import. Repeatable.")
 @click.pass_context
+@_audited_write("import_pmid")
 def import_pmid_command(ctx: click.Context, pmid: str, collection_key: str | None, tags: tuple[str, ...]) -> int:
     """Import an item by PMID using Zotero's built-in translator (via JS bridge)."""
     result = current_bridge(ctx).import_from_pmid(pmid, collection_key=collection_key, tags=list(tags) if tags else None)
@@ -2333,6 +2400,7 @@ def note_get_command(ctx: click.Context, ref: str) -> int:
 @click.option("--file", "file_path", default=None, help="Read note content from a file.")
 @click.option("--format", "fmt", type=click.Choice(["text", "markdown", "html"]), default="text", show_default=True)
 @click.pass_context
+@_audited_write("note_add")
 def note_add_command(
     ctx: click.Context,
     item_ref: str,
