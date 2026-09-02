@@ -11,12 +11,15 @@ import unittest
 import uuid
 from pathlib import Path
 
+import pytest
+
 from cli_anything.zotero.core import catalog, discovery, jsbridge
 from cli_anything.zotero.tests._helpers import sample_pdf_bytes
 from cli_anything.zotero.utils import zotero_paths
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+pytestmark = pytest.mark.xdist_group("live_e2e")
 
 
 def resolve_cli() -> list[str]:

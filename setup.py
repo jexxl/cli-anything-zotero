@@ -71,6 +71,7 @@ setup(
     extras_require={
         "dev": [
             "pytest>=7.0.0",
+            "pytest-xdist>=3.8.0",
         ],
     },
     entry_points={

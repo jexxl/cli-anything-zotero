@@ -89,7 +89,7 @@
 
 Live E2E tests require `CLI_ANYTHING_ZOTERO_ENABLE_LIVE_E2E=1`. They require
 both the connector endpoint and Local API to be available. Write E2E tests
-remain separately opt-in.
+remain separately opt-in. The live E2E group stays on one pytest worker.
 
 ### Non-Mutating
 
