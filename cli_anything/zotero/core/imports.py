@@ -13,6 +13,7 @@ from typing import Any
 
 from cli_anything.zotero.core import catalog
 from cli_anything.zotero.core.discovery import RuntimeContext
+from cli_anything.zotero.core.results import result_payload
 from cli_anything.zotero.utils import zotero_http
 
 
@@ -616,20 +617,22 @@ def import_file(
         connector_items=imported,
         plans=plans,
     )
-    return {
-        "action": "import_file",
-        "path": str(source_path),
-        "status": "partial_success" if attachment_summary["failed_count"] else "success",
-        "sessionID": session_id,
-        "target": target,
-        "tags": normalized_tags,
-        "imported_count": len(imported),
-        "items": imported,
-        "attachment_summary": attachment_summary,
-        "attachment_results": attachment_results,
-        "connector_timeout": connector_timeout,
-        "entry_count": entry_count,
-    }
+    status = "partial_success" if attachment_summary["failed_count"] else "success"
+    return result_payload(
+        action="import_file",
+        ok=status != "error",
+        status=status,
+        path=str(source_path),
+        sessionID=session_id,
+        target=target,
+        tags=normalized_tags,
+        imported_count=len(imported),
+        items=imported,
+        attachment_summary=attachment_summary,
+        attachment_results=attachment_results,
+        connector_timeout=connector_timeout,
+        entry_count=entry_count,
+    )
 
 
 def import_json(
@@ -677,16 +680,18 @@ def import_json(
     except Exception:
         fmt = "unknown"
 
-    return {
-        "action": "import_json",
-        "path": str(source_path),
-        "status": "partial_success" if attachment_summary["failed_count"] else "success",
-        "sessionID": session_id,
-        "target": target,
-        "tags": normalized_tags,
-        "submitted_count": len(items),
-        "format": fmt,
-        "items": [
+    status = "partial_success" if attachment_summary["failed_count"] else "success"
+    return result_payload(
+        action="import_json",
+        ok=status != "error",
+        status=status,
+        path=str(source_path),
+        sessionID=session_id,
+        target=target,
+        tags=normalized_tags,
+        submitted_count=len(items),
+        format=fmt,
+        items=[
             {
                 "id": item.get("id"),
                 "itemType": item.get("itemType"),
@@ -694,9 +699,9 @@ def import_json(
             }
             for item in items
         ],
-        "attachment_summary": attachment_summary,
-        "attachment_results": attachment_results,
-    }
+        attachment_summary=attachment_summary,
+        attachment_results=attachment_results,
+    )
 
 
 # ── DOI helpers / robust import ──────────────────────────────────────
@@ -814,27 +819,28 @@ def _import_bibtex_entries(
         status = "partial_success"
     elif failures and not all_items:
         status = "error"
-    return {
-        "action": "import_file",
-        "path": str(source_path),
-        "status": status,
-        "target": target,
-        "tags": normalized_tags,
-        "imported_count": len(all_items),
-        "items": all_items,
-        "failed_count": len(failures),
-        "failures": failures,
-        "split_bib": True,
-        "entry_count": len(entries),
-        "connector_timeout": connector_timeout,
-        "attachment_summary": _attachment_summary(attachment_results) if attachment_results else {
+    return result_payload(
+        action="import_file",
+        ok=status != "error",
+        status=status,
+        path=str(source_path),
+        target=target,
+        tags=normalized_tags,
+        imported_count=len(all_items),
+        items=all_items,
+        failed_count=len(failures),
+        failures=failures,
+        split_bib=True,
+        entry_count=len(entries),
+        connector_timeout=connector_timeout,
+        attachment_summary=_attachment_summary(attachment_results) if attachment_results else {
             "planned_count": 0,
             "created_count": 0,
             "failed_count": 0,
             "skipped_count": 0,
         },
-        "attachment_results": attachment_results,
-    }
+        attachment_results=attachment_results,
+    )
 
 
 def _application_import_payload(transport: dict[str, Any]) -> dict[str, Any] | None:

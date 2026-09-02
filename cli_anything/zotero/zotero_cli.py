@@ -270,7 +270,7 @@ def emit(ctx: click.Context | None, data: Any, *, message: str = "") -> None:
     click.echo(_safe_text_for_stdout(str(data)))
 
 
-def emit_js(ctx: click.Context | None, result: dict, *, require_data: bool = False) -> int:
+def emit_js(ctx: click.Context | None, result: dict, *, require_data: bool = False, action: str | None = None) -> int:
     """Emit a JS bridge result. Outputs result['data'] if available, else the full dict.
 
     Returns exit code (0=ok, 1=error).
@@ -280,20 +280,29 @@ def emit_js(ctx: click.Context | None, result: dict, *, require_data: bool = Fal
     operations when the bridge/plugin returns an empty payload.
     """
     if not result.get("ok"):
-        emit(ctx, {"status": "error", "code": "BRIDGE_ERROR", **result})
+        if action:
+            from cli_anything.zotero.core.results import result_payload
+
+            emit(ctx, result_payload(action=action, ok=False, code="BRIDGE_ERROR", error=result.get("error") or "Bridge request failed"))
+        else:
+            emit(ctx, {"status": "error", "code": "BRIDGE_ERROR", **result})
         return 1
     data = result.get("data")
     if isinstance(data, str):
         upper = data.lstrip().upper()
         for prefix in ("ERROR:", "NOT_FOUND", "TIMEOUT"):
             if upper.startswith(prefix):
-                emit(ctx, {"ok": False, "status": "error", "code": prefix.rstrip(":"), "error": data.strip()})
+                payload = {"ok": False, "status": "error", "code": prefix.rstrip(":"), "error": data.strip()}
+                if action:
+                    payload["action"] = action
+                emit(ctx, payload)
                 return 1
     if data is None and require_data:
         emit(
             ctx,
             {
                 "ok": False,
+                **({"action": action} if action else {}),
                 "data": None,
                 "error": "JS bridge returned empty success (data is null)",
                 "code": "EMPTY_RESULT",
@@ -301,9 +310,27 @@ def emit_js(ctx: click.Context | None, result: dict, *, require_data: bool = Fal
         )
         return 1
     # Application-level structured failure nested in transport success
-    if isinstance(data, dict) and data.get("ok") is False:
+    if not action and isinstance(data, dict) and data.get("ok") is False:
         emit(ctx, data)
         return 1
+    if action:
+        from cli_anything.zotero.core.results import exit_code_for, result_payload
+
+        application = data if isinstance(data, dict) else result if data is None else {}
+        ok = application.get("ok", True) is not False
+        extra = {k: v for k, v in application.items() if k not in {"action", "ok", "status", "code", "error", "data"}}
+        if data is not None and not isinstance(data, dict):
+            extra["result"] = data
+        payload = result_payload(
+            action=str(application.get("action") or action),
+            ok=ok,
+            status=application.get("status"),
+            code=application.get("code"),
+            error=application.get("error") if not ok else None,
+            **extra,
+        )
+        emit(ctx, payload)
+        return exit_code_for(payload)
     if data is not None:
         emit(ctx, data)
     else:
@@ -790,15 +817,7 @@ def collection_create_command(
     result = current_bridge(ctx).create_collection(
         name, parent_key=parent_ref, library_id=session_mod.session_library_id(current_session()),
     )
-    if not result.get("ok", True):
-        raise RuntimeError(result.get("error", "Failed to create collection"))
-    data = result.get("data", result)
-    if isinstance(data, dict):
-        data["action"] = "collection_create"
-        emit(ctx, data)
-    else:
-        emit(ctx, result, message=f"OK: created collection {name}")
-    return 0
+    return emit_js(ctx, result, action="collection_create")
 
 
 @collection.command("find-pdfs")
@@ -824,7 +843,7 @@ def collection_find_pdfs_command(
         timeout_per_item=timeout_per_item,
         limit=limit,
     )
-    return emit_js(ctx, result, require_data=True)
+    return emit_js(ctx, result, require_data=True, action="collection_find_pdfs")
 
 
 @collection.command("fetch-pdfs")
@@ -902,7 +921,7 @@ def collection_stats_command(ctx: click.Context, collection_key: str) -> int:
 def collection_remove_item_command(ctx: click.Context, collection_key: str, item_key: str) -> int:
     """Remove an item from a collection (item is NOT deleted)."""
     result = current_bridge(ctx).remove_from_collection(item_key, collection_key)
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="collection_remove_item")
 
 
 @collection.command("delete")
@@ -914,7 +933,7 @@ def collection_remove_item_command(ctx: click.Context, collection_key: str, item
 def collection_delete_command(ctx: click.Context, collection_key: str, delete_items: bool, confirm: bool) -> int:
     """Delete a collection (via JS bridge). Requires --confirm."""
     result = current_bridge(ctx).delete_collection(collection_key, delete_items=delete_items)
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="collection_delete")
 
 
 @collection.command("rename")
@@ -926,7 +945,7 @@ def collection_delete_command(ctx: click.Context, collection_key: str, delete_it
 def collection_rename_command(ctx: click.Context, collection_key: str, name: str | None, parent_key: str | None) -> int:
     """Rename or move a collection (via JS bridge)."""
     result = current_bridge(ctx).update_collection(collection_key, name=name, parent_key=parent_key)
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="collection_update")
 
 
 @cli.command("js")
@@ -937,7 +956,7 @@ def collection_rename_command(ctx: click.Context, collection_key: str, name: str
 def js_command(ctx: click.Context, code: str, wait: int) -> int:
     """Execute arbitrary JavaScript in Zotero's JS console (via JS bridge)."""
     result = current_bridge(ctx).execute_js(code, wait_seconds=wait)
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="js_execute")
 
 
 @cli.command("sync")
@@ -946,7 +965,7 @@ def js_command(ctx: click.Context, code: str, wait: int) -> int:
 def sync_command(ctx: click.Context) -> int:
     """Trigger a Zotero sync operation (via JS bridge)."""
     result = current_bridge(ctx).trigger_sync()
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="sync")
 
 
 @cli.group()
@@ -975,7 +994,7 @@ def item_list(ctx: click.Context, limit: int, trash: str) -> int:
     type=click.Choice(catalog.SEARCH_SCOPES),
     default="titleCreatorYear",
     show_default=True,
-    help="Zotero Local API quick-search scope.",
+    help="Zotero quick-search scope.",
 )
 @_trash_option
 @click.pass_context
@@ -1209,7 +1228,7 @@ def item_build_index_command(ctx: click.Context) -> int:
     """Build the semantic search vector index from your Zotero library."""
     runtime = current_runtime(ctx)
     result = semantic.build_index(catalog.list_items(runtime, session=current_session()))
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="item_build_index")
 
 
 @item.command("update")
@@ -1233,7 +1252,7 @@ def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ..
     if not fields_dict and not item_type:
         raise click.ClickException("At least one --field key=value or --type is required.")
     result = current_bridge(ctx).update_item_fields(item_key, fields_dict, item_type=item_type)
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="item_update")
 
 
 @item.command("tag")
@@ -1247,7 +1266,7 @@ def item_tag_command(ctx: click.Context, item_key: str, add_tags: tuple[str, ...
     if not add_tags and not remove_tags:
         raise click.ClickException("At least one --add or --remove tag is required.")
     result = current_bridge(ctx).manage_tags(item_key, list(add_tags), list(remove_tags))
-    return emit_js(ctx, result)
+    return emit_js(ctx, result, action="item_tag")
 
 
 @item.command("export")
@@ -1361,7 +1380,7 @@ def item_analyze_command(
 @_audited_write("item_add_to_collection")
 def item_add_to_collection_command(ctx: click.Context, item_ref: str, collection_ref: str) -> int:
     """Add an item to a collection without removing other memberships."""
-    return emit_js(ctx, current_bridge(ctx).add_to_collection(item_ref, collection_ref))
+    return emit_js(ctx, current_bridge(ctx).add_to_collection(item_ref, collection_ref), action="item_add_to_collection")
 
 
 @item.command("move-to-collection")
@@ -1388,6 +1407,7 @@ def item_move_to_collection_command(
             all_other_collections=all_other_collections,
             library_id=session_mod.session_library_id(current_session()),
         ),
+        action="item_move_to_collection",
     )
 
 
@@ -1454,7 +1474,7 @@ def item_metrics_command(ctx: click.Context, ref: str, is_pmid: bool) -> int:
 @_audited_write("item_trash")
 def item_trash_command(ctx: click.Context, item_key: str) -> int:
     """Move an item to Zotero's trash."""
-    return emit_js(ctx, current_bridge(ctx).trash_item(item_key))
+    return emit_js(ctx, current_bridge(ctx).trash_item(item_key), action="item_trash")
 
 
 @item.command("restore")
@@ -1463,7 +1483,7 @@ def item_trash_command(ctx: click.Context, item_key: str) -> int:
 @_audited_write("item_restore")
 def item_restore_command(ctx: click.Context, item_key: str) -> int:
     """Restore an item from Zotero's trash."""
-    return emit_js(ctx, current_bridge(ctx).restore_item(item_key))
+    return emit_js(ctx, current_bridge(ctx).restore_item(item_key), action="item_restore")
 
 
 @item.command("erase")
@@ -1473,7 +1493,7 @@ def item_restore_command(ctx: click.Context, item_key: str) -> int:
 @_audited_write("item_erase")
 def item_erase_command(ctx: click.Context, item_key: str, confirm: bool) -> int:
     """Permanently erase an item. Requires --confirm."""
-    return emit_js(ctx, current_bridge(ctx).erase_item(item_key))
+    return emit_js(ctx, current_bridge(ctx).erase_item(item_key), action="item_erase")
 
 
 @item.command("duplicates")
@@ -1576,6 +1596,7 @@ def trash_empty_command(ctx: click.Context, confirm: bool) -> int:
     return emit_js(
         ctx,
         current_bridge(ctx).empty_trash(library_id=session_mod.session_library_id(current_session())),
+        action="trash_empty",
     )
 
 
@@ -2402,7 +2423,7 @@ def import_doi_command(
 def import_pmid_command(ctx: click.Context, pmid: str, collection_key: str | None, tags: tuple[str, ...]) -> int:
     """Import an item by PMID using Zotero's built-in translator (via JS bridge)."""
     result = current_bridge(ctx).import_from_pmid(pmid, collection_key=collection_key, tags=list(tags) if tags else None)
-    return emit_js(ctx, result, require_data=True)
+    return emit_js(ctx, result, require_data=True, action="import_pmid")
 
 
 @cli.group()

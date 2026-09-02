@@ -17,10 +17,7 @@ _ITEM_SUMMARY_FIELDS = (
 
 
 def _item_summaries(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {field: item[field] for field in _ITEM_SUMMARY_FIELDS if item.get(field) not in (None, "", False, [], {})}
-        for item in items
-    ]
+    return [{field: item.get(field) for field in _ITEM_SUMMARY_FIELDS} for item in items]
 
 
 def _live(runtime: RuntimeContext, operation: str, **params: Any) -> Any:
@@ -114,7 +111,8 @@ def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict
 
 def collection_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
     collection = get_collection(runtime, ref, session=session, trash=trash)
-    return _live(runtime, "items", libraryID=int(collection["libraryID"]), collectionRef=collection["key"], trash=trash) or []
+    items = _live(runtime, "items", libraryID=int(collection["libraryID"]), collectionRef=collection["key"], trash=trash) or []
+    return _item_summaries(items)
 
 
 def use_selected_collection(runtime: RuntimeContext) -> dict[str, Any]:
@@ -229,7 +227,8 @@ def get_search(runtime: RuntimeContext, ref: str | int | None, session: dict[str
 
 def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> Any:
     search = get_search(runtime, ref, session=session)
-    return _live(runtime, "search_items", libraryID=int(search["libraryID"]), ref=search["key"], trash=trash) or []
+    items = _live(runtime, "search_items", libraryID=int(search["libraryID"]), ref=search["key"], trash=trash) or []
+    return _item_summaries(items)
 
 
 def list_tags(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
@@ -237,7 +236,8 @@ def list_tags(runtime: RuntimeContext, session: dict[str, Any] | None = None, *,
 
 
 def tag_items(runtime: RuntimeContext, tag_ref: str | int, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    return _live(runtime, "items", libraryID=_default_library(runtime, session), tag=tag_ref, trash=trash) or []
+    items = _live(runtime, "items", libraryID=_default_library(runtime, session), tag=tag_ref, trash=trash) or []
+    return _item_summaries(items)
 
 
 def list_styles(runtime: RuntimeContext) -> list[dict[str, Any]]:

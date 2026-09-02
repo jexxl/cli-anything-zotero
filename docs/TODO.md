@@ -45,7 +45,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
 
 ### Result contract
 - [x] Shared helper module for success/error/partial payloads (`core/results.py`)
-- [~] Import / attach / find-pdf use shared schema (import doi done; others next)
+- [x] Import / attach / find-pdf use shared schema
 - [x] Exit codes: success=0, partial/error=1 (`exit_code_for`)
 
 ### Idempotency

@@ -1173,6 +1173,7 @@ class ImportCoreTests(unittest.TestCase):
         self.assertEqual(update_session.call_args.kwargs["tags"], ["alpha", "beta"])
         self.assertEqual(payload["submitted_count"], 1)
         self.assertEqual(payload["target"]["treeViewID"], "C1")
+        self.assertTrue(payload["ok"])
 
     def test_import_file_posts_raw_text_and_explicit_tree_view_target(self):
         ris_path = Path(self.tmpdir.name) / "sample.ris"
@@ -1193,6 +1194,7 @@ class ImportCoreTests(unittest.TestCase):
         update_session.assert_called_once()
         self.assertEqual(update_session.call_args.kwargs["target"], "C99")
         self.assertEqual(payload["imported_count"], 1)
+        self.assertTrue(payload["ok"])
 
     def test_import_json_strips_inline_attachments_and_uploads_local_pdf(self):
         pdf_path = Path(self.tmpdir.name) / "inline.pdf"
@@ -1814,10 +1816,8 @@ class WorkflowCoreTests(unittest.TestCase):
         with mock.patch.object(self.runtime, "local_api_available", False):
             items = catalog.find_items(self.runtime, "Sample", limit=10, session={})
         self.assertEqual(items[0]["key"], "REG12345")
-        self.assertEqual(
-            set(items[0]),
-            {"itemID", "key", "libraryID", "typeName", "title", "dateAdded", "DOI", "hasPdf"},
-        )
+        self.assertEqual(set(items[0]), set(catalog._ITEM_SUMMARY_FIELDS))
+        self.assertFalse(items[0]["isAttachment"])
 
         exact = catalog.find_items(self.runtime, "Sample Title", exact_title=True, limit=10, session={})
         self.assertEqual(exact[0]["itemID"], 1)
@@ -1830,7 +1830,12 @@ class WorkflowCoreTests(unittest.TestCase):
                 "libraryID": 1,
                 "typeName": "journalArticle",
                 "title": "Live",
+                "creators": [],
                 "abstractNote": "Abstract",
+                "hasPdf": False,
+                "isAttachment": False,
+                "isNote": False,
+                "isAnnotation": False,
                 "deleted": False,
                 "noteContent": None,
             }]
@@ -1838,14 +1843,19 @@ class WorkflowCoreTests(unittest.TestCase):
 
         with mock.patch.object(jsbridge.JSBridgeClient, "catalog_read", side_effect=live_read):
             items = catalog.list_items(self.runtime, limit=1)
-        self.assertEqual(items, [{
-            "itemID": 9,
-            "key": "LIVEITEM",
-            "libraryID": 1,
-            "typeName": "journalArticle",
-            "title": "Live",
-            "abstractNote": "Abstract",
-        }])
+        self.assertEqual(set(items[0]), set(catalog._ITEM_SUMMARY_FIELDS))
+        self.assertEqual(items[0]["creators"], [])
+        self.assertFalse(items[0]["hasPdf"])
+
+    def test_all_catalog_item_lists_return_fixed_summaries(self):
+        routes = (
+            catalog.collection_items(self.runtime, "COLLAAAA"),
+            catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2}),
+            catalog.tag_items(self.runtime, "sample-tag"),
+        )
+        for items in routes:
+            self.assertTrue(items)
+            self.assertEqual(set(items[0]), set(catalog._ITEM_SUMMARY_FIELDS))
 
     def test_collection_scoped_item_find(self):
         items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, session={})
@@ -1938,6 +1948,8 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertIn("delete data.note", code)
         self.assertNotIn("collectionName:c.name, name:c.name", code)
         self.assertNotIn("savedSearchName:s.name, name:s.name", code)
+        self.assertIn("new Zotero.Search()", code)
+        self.assertIn("'quicksearch-' + input.searchScope", code)
 
     def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
         client = jsbridge.JSBridgeClient(port=23119)

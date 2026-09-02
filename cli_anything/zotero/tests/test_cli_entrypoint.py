@@ -131,6 +131,16 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(emit.call_args.args[1]["code"], "ERROR")
 
+    def test_emit_js_normalizes_write_result_contract(self):
+        with mock.patch("click.echo") as echo:
+            code = emit_js(None, {"ok": True, "data": {"ok": True, "key": "ITEMKEY"}}, action="item_update")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(echo.call_args.args[0]),
+            {"action": "item_update", "ok": True, "status": "success", "key": "ITEMKEY"},
+        )
+
     def test_item_get_trash_modes(self):
         conn = sqlite3.connect(self.env_paths["sqlite_path"])
         try:

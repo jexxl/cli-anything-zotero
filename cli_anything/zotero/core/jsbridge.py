@@ -460,16 +460,15 @@ class JSBridgeClient:
                 }
                 if (input.query) {
                     var q = String(input.query).toLowerCase();
-                    items = items.filter(i => {
-                        var title = (i.getField('title') || '').toLowerCase();
-                        if (input.exact) return title === q;
-                        if (input.searchScope === 'fields' || input.searchScope === 'everything') {
-                            return JSON.stringify(i.toJSON()).toLowerCase().includes(q);
-                        }
-                        var creators = (i.getCreators ? i.getCreators() : []).map(c =>
-                            [c.firstName, c.lastName, c.name].filter(Boolean).join(' ')).join(' ');
-                        return [title, creators, i.getField('date') || ''].join(' ').toLowerCase().includes(q);
-                    });
+                    if (input.exact) {
+                        items = items.filter(i => (i.getField('title') || '').toLowerCase() === q);
+                    } else {
+                        var quicksearch = new Zotero.Search();
+                        quicksearch.libraryID = input.libraryID;
+                        quicksearch.addCondition('quicksearch-' + input.searchScope, 'contains', String(input.query));
+                        var matches = new Set(await quicksearch.search());
+                        items = items.filter(i => matches.has(i.id));
+                    }
                 }
                 var rows = await itemRows(items);
                 return rows.slice(0, input.limit || rows.length);
