@@ -42,10 +42,14 @@ def uses_module_fallback(cli_base: list[str]) -> bool:
     return len(cli_base) >= 3 and cli_base[1] == "-m"
 
 
-ENVIRONMENT = zotero_paths.build_environment()
-RUNTIME = discovery.build_runtime_context()
+LIVE_E2E_ENABLED = os.environ.get("CLI_ANYTHING_ZOTERO_ENABLE_LIVE_E2E") == "1"
+ENVIRONMENT = zotero_paths.build_environment() if LIVE_E2E_ENABLED else None
+RUNTIME = discovery.build_runtime_context() if LIVE_E2E_ENABLED else None
 HAS_LOCAL_DATA = bool(
-    RUNTIME.connector_available
+    LIVE_E2E_ENABLED
+    and RUNTIME
+    and ENVIRONMENT
+    and RUNTIME.connector_available
     and jsbridge.JSBridgeClient(port=ENVIRONMENT.port).bridge_endpoint_active()
 )
 

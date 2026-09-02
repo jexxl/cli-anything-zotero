@@ -734,6 +734,7 @@ class DocxCitationInspectionTests(unittest.TestCase):
                     return_value={"attempted": True, "ok": True, "method": "test-refresh"},
                 ) as warmup,
                 mock.patch.object(docx_zoterify, "_save_active_libreoffice_document", return_value={"attempted": True, "ok": True}),
+                mock.patch.object(docx_zoterify.time, "sleep"),
             ):
                 payload = docx_zoterify.zoterify_document(runtime, bridge, source, output, open_document=True)
 
@@ -987,14 +988,15 @@ class HttpUtilityTests(unittest.TestCase):
     def test_build_runtime_context_reports_unavailable_services(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             env = create_sample_environment(Path(tmpdir))
-            prefs_path = env["profile_dir"] / "prefs.js"
-            prefs_text = prefs_path.read_text(encoding="utf-8").replace("23119", "23191")
-            prefs_path.write_text(prefs_text, encoding="utf-8")
-            runtime = discovery.build_runtime_context(
-                data_dir=str(env["data_dir"]),
-                profile_dir=str(env["profile_dir"]),
-                executable=str(env["executable"]),
-            )
+            with (
+                mock.patch.object(zotero_http, "connector_is_available", return_value=(False, "unavailable")),
+                mock.patch.object(zotero_http, "local_api_is_available", return_value=(False, "unavailable")),
+            ):
+                runtime = discovery.build_runtime_context(
+                    data_dir=str(env["data_dir"]),
+                    profile_dir=str(env["profile_dir"]),
+                    executable=str(env["executable"]),
+                )
             self.assertFalse(runtime.connector_available)
             self.assertFalse(runtime.local_api_available)
 
@@ -1010,22 +1012,22 @@ class HttpUtilityTests(unittest.TestCase):
             self.assertEqual(styles[0]["title"], "Sample Style")
 
     def test_wait_for_endpoint_requires_explicit_ready_status(self):
-        with fake_zotero_http_server(local_api_root_status=403) as server:
+        with mock.patch.object(zotero_http, "request", return_value=zotero_http.HttpResponse(403, {}, "")):
             ready = zotero_http.wait_for_endpoint(
-                server["port"],
+                23191,
                 "/api/",
-                timeout=1,
-                poll_interval=0.05,
+                timeout=0.01,
+                poll_interval=0.001,
                 headers={"Zotero-API-Version": zotero_http.LOCAL_API_VERSION},
             )
         self.assertFalse(ready)
 
-        with fake_zotero_http_server(local_api_root_status=200) as server:
+        with mock.patch.object(zotero_http, "request", return_value=zotero_http.HttpResponse(200, {}, "")):
             ready = zotero_http.wait_for_endpoint(
-                server["port"],
+                23191,
                 "/api/",
-                timeout=1,
-                poll_interval=0.05,
+                timeout=0.01,
+                poll_interval=0.001,
                 headers={"Zotero-API-Version": zotero_http.LOCAL_API_VERSION},
             )
         self.assertTrue(ready)

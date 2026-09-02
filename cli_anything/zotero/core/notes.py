@@ -3,14 +3,12 @@ from __future__ import annotations
 import html
 import json
 import re
-import uuid
 from pathlib import Path
 from typing import Any
 
 from cli_anything.zotero.core.catalog import get_item, item_notes
 from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.core import jsbridge
-from cli_anything.zotero.utils import zotero_http
 
 
 def _require_connector(runtime: RuntimeContext) -> None:

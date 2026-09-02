@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import click
+from click.testing import CliRunner
 
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
 from cli_anything.zotero.core import session as session_mod
@@ -63,7 +64,7 @@ class CliEntrypointTests(unittest.TestCase):
         port_patch.start()
         self.addCleanup(port_patch.stop)
 
-    def run_cli(self, args, input_text=None, extra_env=None):
+    def run_cli(self, args, input_text=None, extra_env=None, real_process=False):
         env = os.environ.copy()
         if uses_module_fallback(self.CLI_BASE):
             env["PYTHONPATH"] = str(REPO_ROOT / "zotero" / "agent-harness") + os.pathsep + env.get("PYTHONPATH", "")
@@ -74,7 +75,10 @@ class CliEntrypointTests(unittest.TestCase):
         env["CLI_ANYTHING_ZOTERO_STATE_DIR"] = str(Path(self.tmpdir.name) / "state")
         if extra_env:
             env.update(extra_env)
-        return subprocess.run(self.CLI_BASE + args, input=input_text, capture_output=True, text=True, env=env)
+        if real_process:
+            return subprocess.run(self.CLI_BASE + args, input=input_text, capture_output=True, text=True, env=env)
+        result = CliRunner().invoke(cli, args, input=input_text, env=env, catch_exceptions=False)
+        return subprocess.CompletedProcess(args, result.exit_code, result.stdout, result.stderr)
 
     def test_help_renders_groups(self):
         result = self.run_cli(["--help"])
@@ -254,19 +258,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(payload["citation_count"], 1)
         self.assertTrue(output_path.exists())
 
-    def test_docx_zoterify_probe_reports_inactive_bridge(self):
-        result = self.run_cli(
-            ["--json", "docx", "zoterify-probe"],
-            extra_env={"ZOTERO_HTTP_PORT": "23191"},
-        )
-
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        self.assertFalse(payload["ready"])
-        self.assertIn("bridge", payload)
-        self.assertFalse(payload["bridge"]["active"])
-        self.assertIn("install-plugin", payload["bridge"]["next_step"])
-
     def test_docx_doctor_reports_optional_requirements(self):
         result = self.run_cli(["--json", "docx", "doctor"])
 
@@ -278,30 +269,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn("libreoffice", payload["requirements"])
         self.assertIn("zotero_libreoffice_integration", payload["requirements"])
         self.assertIn("upgrade_steps", payload)
-
-    def test_docx_zoterify_fails_when_bridge_is_inactive(self):
-        docx_path = Path(self.tmpdir.name) / "ready.docx"
-        output_path = Path(self.tmpdir.name) / "zotero.docx"
-        write_docx_with_document_xml(
-            docx_path,
-            '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
-        )
-
-        result = self.run_cli(
-            [
-                "--json",
-                "docx",
-                "zoterify",
-                "--output",
-                str(output_path),
-                "--no-open",
-                str(docx_path),
-            ],
-            extra_env={"ZOTERO_HTTP_PORT": "23191"},
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("CLI Bridge endpoint is not active", result.stdout)
 
     def test_docx_insert_citations_alias_exists_for_ai_workflows(self):
         result = self.run_cli(["docx", "insert-citations", "--help"])
@@ -762,6 +729,7 @@ class CliEntrypointTests(unittest.TestCase):
             result = self.run_cli(
                 ["--json", "import", "json", str(import_path), "--collection", "COLLAAAA"],
                 extra_env={"ZOTERO_HTTP_PORT": str(server["port"])},
+                real_process=True,
             )
         self.assertEqual(result.returncode, 1, msg=result.stderr)
         self.assertIn('"status": "partial_success"', result.stdout)

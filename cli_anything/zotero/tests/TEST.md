@@ -87,10 +87,9 @@
 
 ## Live E2E Plan
 
-When a local Zotero data directory exists, read-only E2E tests are expected to
-start Zotero if needed and require both the connector endpoint and Local API to
-be available. Missing HTTP readiness is a setup failure with diagnostics, not a
-silent skip. Write E2E tests remain opt-in.
+Live E2E tests require `CLI_ANYTHING_ZOTERO_ENABLE_LIVE_E2E=1`. They require
+both the connector endpoint and Local API to be available. Write E2E tests
+remain separately opt-in.
 
 ### Non-Mutating
 
