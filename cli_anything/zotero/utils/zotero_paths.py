@@ -27,8 +27,6 @@ class ZoteroEnvironment:
     profile_dir: Optional[Path]
     data_dir: Path
     data_dir_exists: bool
-    sqlite_path: Path
-    sqlite_exists: bool
     styles_dir: Path
     styles_exists: bool
     storage_dir: Path
@@ -263,7 +261,6 @@ def build_environment(
     executable = find_executable(explicit_executable=explicit_executable, env=env)
     install_dir = find_install_dir(executable)
     data_dir = find_data_dir(profile_dir, explicit_data_dir=explicit_data_dir, env=env)
-    sqlite_path = data_dir / "zotero.sqlite"
     styles_dir = data_dir / "styles"
     storage_dir = data_dir / "storage"
     translators_dir = data_dir / "translators"
@@ -276,8 +273,6 @@ def build_environment(
         profile_dir=profile_dir,
         data_dir=data_dir,
         data_dir_exists=data_dir.exists(),
-        sqlite_path=sqlite_path,
-        sqlite_exists=sqlite_path.exists(),
         styles_dir=styles_dir,
         styles_exists=styles_dir.exists(),
         storage_dir=storage_dir,

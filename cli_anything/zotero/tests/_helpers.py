@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from cli_anything.zotero.utils import zotero_sqlite
+from cli_anything.zotero.tests import _sqlite_fixture as zotero_sqlite
 
 
 def sample_pdf_bytes(label: str = "sample") -> bytes:
@@ -371,6 +371,15 @@ def fake_zotero_http_server(
         if operation == "tags":
             return zotero_sqlite.fetch_tags(sqlite_file, library_id=library_id, trash=trash)
         return None
+
+    def add_resolved_paths(payload):
+        rows = payload if isinstance(payload, list) else [payload]
+        for row in rows:
+            if isinstance(row, dict) and row.get("typeName") == "attachment":
+                row["resolvedPath"] = zotero_sqlite.resolve_attachment_real_path(
+                    row, zotero_data_dir
+                )
+        return payload
 
     def create_top_level_item(
         item_payload: dict[str, object],
@@ -749,7 +758,7 @@ def fake_zotero_http_server(
                 js_code = decoded_body
                 input_match = re.search(r"var input = (\{.*?\});", js_code)
                 if input_match:
-                    payload = catalog_read(json.loads(input_match.group(1)))
+                    payload = add_resolved_paths(catalog_read(json.loads(input_match.group(1))))
                     self._json_response(200, json.loads(json.dumps(payload, default=str)))
                     return
                 # For note creation, return a fake success response

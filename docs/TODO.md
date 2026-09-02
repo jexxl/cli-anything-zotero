@@ -8,7 +8,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
 
 ## Now — post-1.2 polish
 
-- [x] merge preview SQLite fallback
+- [x] merge preview through CLI Bridge
 - [x] audit log (`audit path` / `audit tail`)
 - [x] Live smoke: audit after write + merge preview
 - [x] Skill mention audit
@@ -53,8 +53,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
 - [x] Dedupe hit still applies tags/collection when `if-exists=file`
 
 ### Query fields for agents
-- [x] Enrich collection/item listings with `DOI` + `hasPdf` (+ `date`) via SQLite
-- [x] Prefer zero extra round-trips when SQLite can supply fields
+- [x] Enrich collection/item listings with `DOI` + `hasPdf` (+ `date`) via CLI Bridge
+- [x] Return enriched fields in the catalog Bridge response
 
 ### Docs / skill
 - [x] README points to ROADMAP/TODO

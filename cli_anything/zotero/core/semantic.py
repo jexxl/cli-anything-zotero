@@ -80,8 +80,8 @@ def _encode_f32_vector(vec: list[float]) -> bytes:
     return struct.pack(f"{len(vec)}f", *vec)
 
 
-def build_index(zotero_sqlite: str, *, batch_size: int = 20, items: list[dict] | None = None) -> dict:
-    """Build the vector index from live item records or an offline Zotero database.
+def build_index(items: list[dict], *, batch_size: int = 20) -> dict:
+    """Build the vector index from live item records.
 
     Reads item metadata (title and abstract),
     generates embeddings via the configured API, and stores them in the
@@ -89,35 +89,11 @@ def build_index(zotero_sqlite: str, *, batch_size: int = 20, items: list[dict] |
 
     Returns {"ok": bool, "indexed": int, "skipped": int, "error": ...}
     """
-    if items is None and not os.path.exists(zotero_sqlite):
-        return {"ok": False, "indexed": 0, "skipped": 0, "error": f"Zotero DB not found: {zotero_sqlite}"}
-
-    if items is not None:
-        rows = [
-            (item.get("key"), item.get("title"), item.get("abstractNote"))
-            for item in items
-            if not (item.get("isAttachment") or item.get("isNote") or item.get("isAnnotation"))
-        ]
-    else:
-        try:
-            src = sqlite3.connect(f"file:{zotero_sqlite}?mode=ro", uri=True)
-            src.execute("PRAGMA query_only=ON")
-            rows = src.execute("""
-            SELECT i.key, MAX(CASE WHEN f.fieldName='title' THEN iv.value END),
-                   MAX(CASE WHEN f.fieldName='abstractNote' THEN iv.value END)
-            FROM items i
-            LEFT JOIN deletedItems di ON di.itemID = i.itemID
-            JOIN itemData id ON i.itemID = id.itemID
-            JOIN itemDataValues iv ON id.valueID = iv.valueID
-            JOIN fields f ON id.fieldID = f.fieldID
-            WHERE di.itemID IS NULL
-              AND i.itemTypeID NOT IN (1, 14)
-              AND f.fieldName IN ('title', 'abstractNote')
-            GROUP BY i.key
-            """).fetchall()
-            src.close()
-        except Exception as e:
-            return {"ok": False, "indexed": 0, "skipped": 0, "error": f"Read error: {e}"}
+    rows = [
+        (item.get("key"), item.get("title"), item.get("abstractNote"))
+        for item in items
+        if not (item.get("isAttachment") or item.get("isNote") or item.get("isAnnotation"))
+    ]
 
     if not rows:
         return {"ok": True, "indexed": 0, "skipped": 0, "error": None}

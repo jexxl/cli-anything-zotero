@@ -12,7 +12,7 @@ import click
 
 from cli_anything.zotero import __version__
 from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_tools, docx_static, docx_zoterify, imports, jsbridge, metrics, notes, rendering, semantic, session as session_mod
-from cli_anything.zotero.utils import zotero_paths, zotero_sqlite
+from cli_anything.zotero.utils import zotero_paths
 from cli_anything.zotero.utils.repl_skin import ReplSkin
 
 try:
@@ -44,7 +44,6 @@ def _propagate_json_flag(ctx: click.Context, args: list[str]) -> list[str]:
     cli_config = root.obj.get("cli_config")
     if isinstance(cli_config, RootCliConfig):
         root.obj["cli_config"] = RootCliConfig(
-            backend=cli_config.backend,
             data_dir=cli_config.data_dir,
             profile_dir=cli_config.profile_dir,
             executable=cli_config.executable,
@@ -84,7 +83,6 @@ _JsonAwareGroup.command_class = _JsonAwareCommand
 
 @dataclass(frozen=True)
 class RootCliConfig:
-    backend: str = "auto"
     data_dir: str | None = None
     profile_dir: str | None = None
     executable: str | None = None
@@ -130,7 +128,6 @@ def root_json_output(ctx: click.Context | None) -> bool:
 
 def _build_runtime_from_config(config: RootCliConfig) -> discovery.RuntimeContext:
     return discovery.build_runtime_context(
-        backend=config.backend,
         data_dir=config.data_dir,
         profile_dir=config.profile_dir,
         executable=config.executable,
@@ -148,7 +145,6 @@ def _current_cli_config(ctx: click.Context | None) -> RootCliConfig:
         return cli_config
     legacy = root.obj.get("config", {})
     cli_config = RootCliConfig(
-        backend=legacy.get("backend", "auto"),
         data_dir=legacy.get("data_dir"),
         profile_dir=legacy.get("profile_dir"),
         executable=legacy.get("executable"),
@@ -159,7 +155,7 @@ def _current_cli_config(ctx: click.Context | None) -> RootCliConfig:
 
 
 def _repl_root_args(config: RootCliConfig) -> list[str]:
-    args = ["--backend", config.backend]
+    args: list[str] = []
     if config.json_output:
         args.append("--json")
     if config.data_dir:
@@ -344,23 +340,15 @@ def _import_exit_code(payload: dict[str, Any]) -> int:
     cls=_JsonAwareGroup,
 )
 @click.option("--json", "json_output", is_flag=True, help="Emit machine-readable JSON.")
-@click.option(
-    "--backend",
-    type=click.Choice(["auto", "sqlite", "api"]),
-    default="auto",
-    show_default=True,
-    help="Data backend: auto prefers the live API and falls back to SQLite.",
-)
 @click.option("--data-dir", default=None, help="Explicit Zotero data directory.")
 @click.option("--profile-dir", default=None, help="Explicit Zotero profile directory.")
 @click.option("--executable", default=None, help="Explicit Zotero executable path.")
 @click.version_option(__version__, prog_name="cli-anything-zotero")
 @click.pass_context
-def cli(ctx: click.Context, json_output: bool, backend: str, data_dir: str | None, profile_dir: str | None, executable: str | None) -> int:
-    """Agent-native Zotero CLI using live Zotero APIs with an offline SQLite backend."""
+def cli(ctx: click.Context, json_output: bool, data_dir: str | None, profile_dir: str | None, executable: str | None) -> int:
+    """Agent-native Zotero CLI using live Zotero APIs."""
     ctx.ensure_object(dict)
     cli_config = RootCliConfig(
-        backend=backend,
         data_dir=data_dir,
         profile_dir=profile_dir,
         executable=executable,
@@ -369,7 +357,6 @@ def cli(ctx: click.Context, json_output: bool, backend: str, data_dir: str | Non
     ctx.obj["json_output"] = json_output
     ctx.obj["cli_config"] = cli_config
     ctx.obj["config"] = {
-        "backend": backend,
         "data_dir": data_dir,
         "profile_dir": profile_dir,
         "executable": executable,
@@ -710,7 +697,7 @@ def collection() -> None:
 
 _trash_option = click.option(
     "--trash",
-    type=click.Choice(zotero_sqlite.TRASH_MODES),
+    type=click.Choice(catalog.TRASH_MODES),
     default="exclude",
     show_default=True,
     help="Trash visibility for items.",
@@ -1221,10 +1208,7 @@ def item_similar_command(ctx: click.Context, item_key: str, top_k: int, min_scor
 def item_build_index_command(ctx: click.Context) -> int:
     """Build the semantic search vector index from your Zotero library."""
     runtime = current_runtime(ctx)
-    result = semantic.build_index(
-        str(runtime.environment.sqlite_path),
-        items=catalog.list_items(runtime, session=current_session()),
-    )
+    result = semantic.build_index(catalog.list_items(runtime, session=current_session()))
     return emit_js(ctx, result)
 
 
@@ -1552,7 +1536,6 @@ def item_merge_command(ctx: click.Context, keep_key: str, merge_keys: tuple[str,
         list(merge_keys),
         library_id=session_mod.session_library_id(current_session()),
         dry_run=dry_run,
-        runtime=current_runtime(ctx),
     )
     emit(ctx, payload)
     return exit_code_for(payload)

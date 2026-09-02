@@ -11,7 +11,7 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | Command | Description |
 |---------|-------------|
 | `app ping` | Check if Zotero is running |
-| `app status` | Runtime and backend status |
+| `app status` | Runtime and live-service status |
 | `app doctor` | Aggregate health: connector + local API + plugin + bridge |
 | `audit path` | Show local write-operation audit log path |
 | `audit tail [--limit N]` | Show latest audit log entries |
@@ -27,20 +27,20 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 
 | Command | Description | Backend |
 |---------|-------------|---------|
-| `item find <query> [--scope titleCreatorYear\|fields\|everything]` | Keyword search with Zotero quick-search scope control | Local API + SQLite fallback |
-| `item list [--limit N]` | List recent items | SQLite |
-| `item get <ref>` | Full item details | SQLite |
-| `item children <ref>` | Child items (attachments, notes) | SQLite |
-| `item attachments <ref>` | List attachments | SQLite |
-| `item notes <ref>` | List notes | SQLite |
-| `item file <ref>` | Get attachment file path | SQLite |
+| `item find <query> [--scope titleCreatorYear\|fields\|everything]` | Keyword search with Zotero quick-search scope control | JS Bridge |
+| `item list [--limit N]` | List recent items | JS Bridge |
+| `item get <ref>` | Full item details | JS Bridge |
+| `item children <ref>` | Child items (attachments, notes) | JS Bridge |
+| `item attachments <ref>` | List attachments | JS Bridge |
+| `item notes <ref>` | List notes | JS Bridge |
+| `item file <ref>` | Get attachment file path | JS Bridge |
 | `item fetch-pdf <key> [--sources ...] [--force]` | Zotero find-pdf + OA cascade, then attach | JS Bridge + HTTP |
 | `item find-pdf <key>` | Zotero built-in Find Available PDF only | JS Bridge |
-| `item duplicates [--by doi|title|zotero]` | Find duplicate groups | SQLite / JS Bridge |
+| `item duplicates [--by doi|title|zotero]` | Find duplicate groups | JS Bridge |
 | `item merge KEEP OTHER... [--dry-run/--confirm]` | Merge items into keep key | JS Bridge |
 
 | `item attach <key> <pdf>` | Attach local PDF | JS Bridge |
-| `item context <ref>` | Build LLM-ready context | SQLite |
+| `item context <ref>` | Build LLM-ready context | JS Bridge |
 | `item export <ref> --format bibtex` | Export RIS/BibTeX/CSL JSON/CSV | Local API |
 | `item citation <ref>` | Render inline citation | Local API |
 | `item bibliography <ref>` | Render bibliography entry | Local API |
@@ -51,8 +51,8 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | `item update <key> --field k=v` | Update metadata fields | JS Bridge |
 | `item tag <key> --add/--remove` | Add or remove tags | JS Bridge |
 | `item delete <key> --confirm` | Delete item permanently | JS Bridge |
-| `item add-to-collection <ref> <col>` | Add item to collection | SQLite (experimental) |
-| `item move-to-collection <ref> <col>` | Move item between collections | SQLite (experimental) |
+| `item add-to-collection <ref> <col>` | Add item to collection | JS Bridge |
+| `item move-to-collection <ref> <col>` | Move item between collections | JS Bridge |
 
 ### Optional (requires extra services)
 
@@ -67,12 +67,12 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 
 | Command | Description | Backend |
 |---------|-------------|---------|
-| `collection list` | List all collections | SQLite |
-| `collection find <query>` | Search collections by name | SQLite |
-| `collection tree` | Display collection hierarchy | SQLite |
-| `collection get <ref>` | Collection details | SQLite |
-| `collection items <ref>` | List items in collection (includes `DOI`, `hasPdf`, `date`) | SQLite |
-| `collection create <name>` | Create new collection | SQLite (experimental) |
+| `collection list` | List all collections | JS Bridge |
+| `collection find <query>` | Search collections by name | JS Bridge |
+| `collection tree` | Display collection hierarchy | JS Bridge |
+| `collection get <ref>` | Collection details | JS Bridge |
+| `collection items <ref>` | List items in collection (includes `DOI`, `hasPdf`, `date`) | JS Bridge |
+| `collection create <name>` | Create new collection | JS Bridge |
 | `collection stats <key>` | Statistics (item count, PDF coverage, year/journal distribution) | JS Bridge |
 | `collection find-pdfs <key> [--timeout-per-item N] [--limit N]` | Zotero Find Available PDF only (per item) | JS Bridge |
 | `collection fetch-pdfs <key> [--sources ...] [--limit N] [--jsonl-progress] [--resume]` | Zotero + OA cascade; optional resume state | JS Bridge + HTTP |
@@ -143,11 +143,10 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 
 ## Backend Architecture
 
-Four backend layers, auto-selected per command:
+Three live integration layers, selected per command:
 
 | Layer | Endpoint | Operations | Speed |
 |-------|----------|-----------|-------|
-| **SQLite** | `~/Zotero/zotero.sqlite` (read-only) | Search, list, get, export metadata | Instant |
 | **Connector API** | `localhost:23119/connector/*` | Import items + attachments | ~1s |
 | **Local API** | `localhost:23119/api/*` | Citation rendering, BibTeX export | ~1s |
-| **JS Bridge** | `localhost:23119/cli-bridge/eval` | Everything else (attach PDF, find PDF, update, tags, sync) | ~0.5s |
+| **JS Bridge** | `localhost:23119/cli-bridge/eval` | Catalog reads, attach PDF, find PDF, update, tags, sync | ~0.5s |

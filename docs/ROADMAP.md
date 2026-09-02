@@ -5,7 +5,7 @@ Current release: **v1.2.1** (CLI Bridge plugin **1.2.1**)
 
 ## Positioning
 
-> Local **coding-agent runtime** for the Zotero desktop app (SQLite + Local API + Connector + JS Bridge).  
+> Local **coding-agent runtime** for the Zotero desktop app (Local API + Connector + JS Bridge).
 > Not a second zotero-mcp (chat/MCP product). Not a pure Web-API wrapper (pyzotero-cli).
 
 **Do** deepen: idempotent batch writes, observability, PDF attach, DOCX cite chain.  
@@ -15,7 +15,7 @@ Current release: **v1.2.1** (CLI Bridge plugin **1.2.1**)
 ### Non-negotiable runtime assumption
 
 **Zotero desktop must be running.** This tool is a local agent runtime *for* the desktop app
-(SQLite inventory + Connector + Local API + CLI Bridge). Offline/read-only degraded modes that
+(CLI Bridge catalog + Connector + Local API). Offline/read-only degraded modes that
 hide a closed Zotero are **out of scope** — if Zotero is closed, `app doctor` should fail clearly
 and tell the user to start it.
 
@@ -42,7 +42,7 @@ Theme: **agents can safely batch-run write ops**.
 - [x] No false success for bridge empty payloads (`emit_js(require_data=...)`, DOI app-level checks)
 - [x] Exit codes aligned with `status` (`exit_code_for`)
 - [x] DOI `--if-exists file|skip|duplicate` (+ file/tags on reuse)
-- [x] SQLite listings expose `DOI`, `hasPdf`, `date`
+- [x] CLI Bridge listings expose `DOI`, `hasPdf`, `date`
 - [x] Plugin version mismatch warning on `import doi`
 - [x] Docs + skill + ROADMAP/TODO hygiene
 - [ ] Remaining: roll result schema to attach/find-pdf/file import; optional hard-fail on plugin mismatch
@@ -73,7 +73,7 @@ Theme: **unique DOCX path + agent packaging**.
 
 - [x] DOCX one-shot: `docx cite` (validate → doctor → static/dynamic)
 - [x] merge dry-run rich preview (attachments/tags/collections)
-- [x] merge preview SQLite fallback when bridge is down
+- [x] merge preview through CLI Bridge
 - [x] Optional audit log for write ops (`audit tail` / `audit path`)
 - [ ] First-class Agent Skill refresh (retry chains, when to use which import)
 

@@ -18,12 +18,11 @@ Python package behind **`zotero-cli`** / **`cli-anything-zotero`**.
 
 Local agent runtime for the **Zotero desktop app**:
 
-1. **SQLite** — offline inventory reads  
-2. **Local API** (`localhost:23119/api`) — search, CSL, export  
-3. **Connector** — official import / save session writes  
-4. **CLI Bridge plugin** — privileged JS (translators, find PDF, attach, arbitrary `js`)
+1. **CLI Bridge plugin** — live catalog reads and privileged JS operations
+2. **Local API** (`localhost:23119/api`) — CSL and export
+3. **Connector** — official import / save session writes
 
-Do not treat experimental SQLite write flags as the primary write path; prefer connector + bridge while Zotero is running.
+Zotero and the CLI Bridge must be running; the package never reads `zotero.sqlite` directly.
 
 ## Develop
 

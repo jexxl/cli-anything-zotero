@@ -11,7 +11,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from cli_anything.zotero.core import catalog, discovery
+from cli_anything.zotero.core import catalog, discovery, jsbridge
 from cli_anything.zotero.tests._helpers import sample_pdf_bytes
 from cli_anything.zotero.utils import zotero_paths
 
@@ -43,8 +43,11 @@ def uses_module_fallback(cli_base: list[str]) -> bool:
 
 
 ENVIRONMENT = zotero_paths.build_environment()
-HAS_LOCAL_DATA = ENVIRONMENT.sqlite_exists
 RUNTIME = discovery.build_runtime_context()
+HAS_LOCAL_DATA = bool(
+    RUNTIME.connector_available
+    and jsbridge.JSBridgeClient(port=ENVIRONMENT.port).bridge_endpoint_active()
+)
 
 
 def choose_regular_item() -> dict | None:
@@ -108,7 +111,7 @@ SEARCHES = catalog.list_searches(RUNTIME) if HAS_LOCAL_DATA else []
 SAMPLE_SEARCH = SEARCHES[0] if SEARCHES else None
 
 
-@unittest.skipUnless(HAS_LOCAL_DATA, "Local Zotero data directory not found")
+@unittest.skipUnless(HAS_LOCAL_DATA, "Live Zotero catalog is not available")
 class ZoteroFullE2E(unittest.TestCase):
     CLI_BASE = resolve_cli()
 

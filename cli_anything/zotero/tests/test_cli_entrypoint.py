@@ -54,6 +54,14 @@ class CliEntrypointTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.env_paths = create_sample_environment(Path(self.tmpdir.name))
+        self.server_context = fake_zotero_http_server(
+            sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]
+        )
+        self.server = self.server_context.__enter__()
+        self.addCleanup(self.server_context.__exit__, None, None, None)
+        port_patch = mock.patch.dict("os.environ", {"ZOTERO_HTTP_PORT": str(self.server["port"])})
+        port_patch.start()
+        self.addCleanup(port_patch.stop)
 
     def run_cli(self, args, input_text=None, extra_env=None):
         env = os.environ.copy()
@@ -62,7 +70,7 @@ class CliEntrypointTests(unittest.TestCase):
         env["ZOTERO_PROFILE_DIR"] = str(self.env_paths["profile_dir"])
         env["ZOTERO_DATA_DIR"] = str(self.env_paths["data_dir"])
         env["ZOTERO_EXECUTABLE"] = str(self.env_paths["executable"])
-        env["ZOTERO_HTTP_PORT"] = "23191"
+        env["ZOTERO_HTTP_PORT"] = str(self.server["port"])
         env["CLI_ANYTHING_ZOTERO_STATE_DIR"] = str(Path(self.tmpdir.name) / "state")
         if extra_env:
             env.update(extra_env)
@@ -129,7 +137,6 @@ class CliEntrypointTests(unittest.TestCase):
 
         root_args = [
             "--json",
-            "--backend", "sqlite",
             "--data-dir", str(self.env_paths["data_dir"]),
             "--profile-dir", str(self.env_paths["profile_dir"]),
             "--executable", str(self.env_paths["executable"]),
@@ -248,7 +255,10 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertTrue(output_path.exists())
 
     def test_docx_zoterify_probe_reports_inactive_bridge(self):
-        result = self.run_cli(["--json", "docx", "zoterify-probe"])
+        result = self.run_cli(
+            ["--json", "docx", "zoterify-probe"],
+            extra_env={"ZOTERO_HTTP_PORT": "23191"},
+        )
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         payload = json.loads(result.stdout)
@@ -286,7 +296,8 @@ class CliEntrypointTests(unittest.TestCase):
                 str(output_path),
                 "--no-open",
                 str(docx_path),
-            ]
+            ],
+            extra_env={"ZOTERO_HTTP_PORT": "23191"},
         )
 
         self.assertNotEqual(result.returncode, 0)
@@ -342,8 +353,6 @@ class CliEntrypointTests(unittest.TestCase):
             result = self.run_cli(
                 [
                     "--json",
-                    "--backend",
-                    "api",
                     "export",
                     "bib",
                     "--items",
@@ -366,8 +375,6 @@ class CliEntrypointTests(unittest.TestCase):
             result = self.run_cli(
                 [
                     "--json",
-                    "--backend",
-                    "api",
                     "export",
                     "bib",
                     "--collection",
@@ -385,7 +392,6 @@ class CliEntrypointTests(unittest.TestCase):
 
     def test_repl_builtin_use_library_uses_root_runtime_config(self):
         config = RootCliConfig(
-            backend="api",
             data_dir="D:/zotero-data",
             profile_dir="D:/zotero-profile",
             executable="D:/Program Files/Zotero/zotero.exe",
@@ -405,7 +411,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertTrue(handled)
         self.assertEqual(control, 0)
         build_runtime.assert_called_once_with(
-            backend="api",
             data_dir="D:/zotero-data",
             profile_dir="D:/zotero-profile",
             executable="D:/Program Files/Zotero/zotero.exe",
@@ -415,7 +420,6 @@ class CliEntrypointTests(unittest.TestCase):
 
     def test_repl_builtin_use_selected_uses_root_runtime_config(self):
         config = RootCliConfig(
-            backend="sqlite",
             data_dir="D:/zotero-data",
             profile_dir="D:/zotero-profile",
             executable="D:/Program Files/Zotero/zotero.exe",
@@ -436,7 +440,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertTrue(handled)
         self.assertEqual(control, 0)
         build_runtime.assert_called_once_with(
-            backend="sqlite",
             data_dir="D:/zotero-data",
             profile_dir="D:/zotero-profile",
             executable="D:/Program Files/Zotero/zotero.exe",
@@ -458,7 +461,6 @@ class CliEntrypointTests(unittest.TestCase):
 
     def test_run_repl_dispatches_commands_with_root_flags(self):
         config = RootCliConfig(
-            backend="api",
             data_dir="D:/zotero-data",
             profile_dir="D:/zotero-profile",
             executable="D:/Program Files/Zotero/zotero.exe",
@@ -480,8 +482,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(result, 0)
         dispatch_mock.assert_called_once_with(
             [
-                "--backend",
-                "api",
                 "--json",
                 "--data-dir",
                 "D:/zotero-data",
@@ -498,7 +498,8 @@ class CliEntrypointTests(unittest.TestCase):
     def test_app_status_json(self):
         result = self.run_cli(["--json", "app", "status"])
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn('"sqlite_exists": true', result.stdout)
+        self.assertIn('"data_dir_exists": true', result.stdout)
+        self.assertNotIn("sqlite_path", result.stdout)
 
     def test_app_enable_local_api_json(self):
         result = self.run_cli(["--json", "app", "enable-local-api"])

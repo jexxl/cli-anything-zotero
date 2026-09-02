@@ -13,7 +13,7 @@ from typing import Any
 
 from cli_anything.zotero.core import catalog
 from cli_anything.zotero.core.discovery import RuntimeContext
-from cli_anything.zotero.utils import zotero_http, zotero_sqlite
+from cli_anything.zotero.utils import zotero_http
 
 
 _TREE_VIEW_ID_RE = re.compile(r"^[LC]\d+$")
@@ -68,7 +68,7 @@ def _session_library_id(session: dict[str, Any] | None) -> int | None:
     current_library = session.get("current_library")
     if current_library is None:
         return None
-    return zotero_sqlite.normalize_library_ref(current_library)
+    return int(str(current_library).removeprefix("L").removeprefix("l"))
 
 
 def _resolve_target(runtime: RuntimeContext, collection_ref: str | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -527,7 +527,6 @@ def enable_local_api(
     if launch:
         from cli_anything.zotero.core import discovery  # local import to avoid cycle
         refreshed = discovery.build_runtime_context(
-            backend=runtime.backend,
             data_dir=str(runtime.environment.data_dir),
             profile_dir=str(profile_dir),
             executable=str(runtime.environment.executable) if runtime.environment.executable else None,

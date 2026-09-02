@@ -13,7 +13,8 @@ from xml.etree import ElementTree as ET
 
 from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_mod, docx_static, docx_zoterify, imports as imports_mod, jsbridge, notes as notes_mod, rendering, session as session_mod
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
-from cli_anything.zotero.utils import openai_api, zotero_http, zotero_paths, zotero_sqlite
+from cli_anything.zotero.tests import _sqlite_fixture as zotero_sqlite
+from cli_anything.zotero.utils import openai_api, zotero_http, zotero_paths
 
 
 def write_docx_with_document_xml(path: Path, body_xml: str) -> None:
@@ -95,7 +96,6 @@ class PathDiscoveryTests(unittest.TestCase):
             )
             self.assertEqual(runtime_env.profile_dir, env["profile_dir"])
             self.assertEqual(runtime_env.data_dir, env["data_dir"])
-            self.assertEqual(runtime_env.sqlite_path, env["sqlite_path"])
             self.assertEqual(runtime_env.version, "7.0.32")
 
     def test_build_environment_accepts_env_profile_dir_pointing_to_profile(self):
@@ -152,6 +152,24 @@ class PathDiscoveryTests(unittest.TestCase):
 
 
 class DocxCitationInspectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        def fixture_live(runtime, operation, **params):
+            sqlite_path = runtime.environment.data_dir / "zotero.sqlite"
+            if operation == "libraries":
+                return zotero_sqlite.fetch_libraries(sqlite_path)
+            if operation == "items" and params.get("ref") is not None:
+                return zotero_sqlite.resolve_item(
+                    sqlite_path,
+                    params["ref"],
+                    library_id=int(params.get("libraryID") or 1),
+                    trash=str(params.get("trash") or "exclude"),
+                )
+            raise AssertionError(f"Unexpected catalog operation: {operation}")
+
+        patcher = mock.patch.object(catalog, "_live", side_effect=fixture_live)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_inspect_citations_detects_endnote_fields_and_static_text(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "endnote.docx"
@@ -262,7 +280,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 """,
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -286,7 +303,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}} and pair {{zotero:REG12345,GROUPKEY}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -319,7 +335,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -348,7 +363,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -381,7 +395,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}} and group {{zotero:GROUPKEY}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -404,7 +417,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Missing {{zotero:NOITEM99}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -430,7 +442,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 ),
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -469,7 +480,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -493,7 +503,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}} and pair {{zotero:REG12345,GROUPKEY}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -532,7 +541,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             env = create_sample_environment(Path(tmpdir))
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -584,7 +592,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}} and group {{zotero:GROUPKEY}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -645,7 +652,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -713,7 +719,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -775,7 +780,6 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 '<w:p><w:r><w:t>Known {{zotero:REG12345}}.</w:t></w:r></w:p>',
             )
             runtime = discovery.build_runtime_context(
-                backend="sqlite",
                 data_dir=str(env["data_dir"]),
                 profile_dir=str(env["profile_dir"]),
                 executable=str(env["executable"]),
@@ -1117,12 +1121,18 @@ class ImportCoreTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.env = create_sample_environment(Path(self.tmpdir.name))
+        self.server_context = fake_zotero_http_server(
+            sqlite_path=self.env["sqlite_path"], data_dir=self.env["data_dir"]
+        )
+        self.server = self.server_context.__enter__()
+        self.addCleanup(self.server_context.__exit__, None, None, None)
         self.runtime = discovery.build_runtime_context(
-            backend="sqlite",
             data_dir=str(self.env["data_dir"]),
             profile_dir=str(self.env["profile_dir"]),
             executable=str(self.env["executable"]),
         )
+        self.runtime.environment.port = self.server["port"]
+        self.runtime.connector_available = True
 
     def test_enable_local_api_reports_idempotent_state(self):
         payload = imports_mod.enable_local_api(self.runtime)
@@ -1578,7 +1588,7 @@ class ImportCoreTests(unittest.TestCase):
                 raise AssertionError("should not call find_pdf")
 
         with mock.patch(
-            "cli_anything.zotero.utils.zotero_sqlite.resolve_item",
+            "cli_anything.zotero.core.catalog.get_item",
             return_value={"key": "ABCDEFGH", "title": "T", "DOI": "10.1/x", "hasPdf": True},
         ):
             payload = pdf_fetch.fetch_pdf_for_item(self.runtime, FakeBridge(), "ABCDEFGH")
@@ -1705,42 +1715,6 @@ class ImportCoreTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["code"], "INVALID_MODE")
 
-    def test_merge_preview_sqlite_fallback(self):
-        from cli_anything.zotero.core import hygiene
-
-        class DeadBridge:
-            def execute_js(self, *args, **kwargs):
-                return {"ok": False, "data": None, "error": "bridge down"}
-
-        with mock.patch(
-            "cli_anything.zotero.core.hygiene._sqlite_summarize_item",
-            side_effect=lambda runtime, key, library_id=1: {
-                "key": key,
-                "title": f"T-{key}",
-                "DOI": "10.1/x" if key == "KEEPKEY1" else "10.1/x",
-                "date": "2024",
-                "itemType": "journalArticle",
-                "tags": ["a"] if key == "KEEPKEY1" else ["b"],
-                "collections": [{"key": "C1", "name": "Col"}] if key != "KEEPKEY1" else [],
-                "attachments": [{"key": "ATT1"}] if key != "KEEPKEY1" else [],
-                "notes": [],
-                "nAttachments": 1 if key != "KEEPKEY1" else 0,
-                "nNotes": 0,
-                "nTags": 1,
-                "nCollections": 1 if key != "KEEPKEY1" else 0,
-            },
-        ):
-            payload = hygiene.preview_merge(
-                DeadBridge(),
-                "KEEPKEY1",
-                ["OTHERKEY"],
-                runtime=self.runtime,
-            )
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload.get("preview_source"), "sqlite")
-        self.assertEqual(payload["summary"]["move_attachments"], 1)
-        self.assertIn("b", payload["summary"]["add_tags"])
-
     def test_audit_log_roundtrip(self):
         from cli_anything.zotero.core import audit as audit_mod
         import tempfile
@@ -1818,14 +1792,20 @@ class WorkflowCoreTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.env = create_sample_environment(Path(self.tmpdir.name))
+        self.server_context = fake_zotero_http_server(
+            sqlite_path=self.env["sqlite_path"], data_dir=self.env["data_dir"]
+        )
+        self.server = self.server_context.__enter__()
+        self.addCleanup(self.server_context.__exit__, None, None, None)
         self.runtime = discovery.build_runtime_context(
-            backend="sqlite",
             data_dir=str(self.env["data_dir"]),
             profile_dir=str(self.env["profile_dir"]),
             executable=str(self.env["executable"]),
         )
+        self.runtime.environment.port = self.server["port"]
+        self.runtime.connector_available = True
 
-    def test_collection_find_and_item_find_sqlite_fallback(self):
+    def test_collection_find_and_item_find(self):
         collections = catalog.find_collections(self.runtime, "sample", limit=10)
         self.assertEqual(collections[0]["key"], "COLLAAAA")
 
@@ -1840,10 +1820,7 @@ class WorkflowCoreTests(unittest.TestCase):
         exact = catalog.find_items(self.runtime, "Sample Title", exact_title=True, limit=10, session={})
         self.assertEqual(exact[0]["itemID"], 1)
 
-    def test_live_catalog_does_not_open_sqlite(self):
-        self.runtime.backend = "auto"
-        self.runtime.connector_available = True
-
+    def test_live_catalog_returns_bridge_data(self):
         def live_read(operation, **params):
             data = [{"libraryID": 1, "type": "user"}] if operation == "libraries" else [{
                 "itemID": 9,
@@ -1857,10 +1834,7 @@ class WorkflowCoreTests(unittest.TestCase):
             }]
             return {"ok": True, "data": data}
 
-        with (
-            mock.patch.object(jsbridge.JSBridgeClient, "catalog_read", side_effect=live_read),
-            mock.patch.object(zotero_sqlite, "fetch_items", side_effect=AssertionError("SQLite must not be opened")),
-        ):
+        with mock.patch.object(jsbridge.JSBridgeClient, "catalog_read", side_effect=live_read):
             items = catalog.list_items(self.runtime, limit=1)
         self.assertEqual(items, [{
             "itemID": 9,
@@ -1871,38 +1845,24 @@ class WorkflowCoreTests(unittest.TestCase):
             "abstractNote": "Abstract",
         }])
 
-    def test_collection_scoped_item_find_sqlite(self):
+    def test_collection_scoped_item_find(self):
         items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, session={})
         self.assertEqual(items[0]["key"], "REG12345")
 
-    def test_item_find_accepts_quick_search_scope_offline(self):
+    def test_item_find_accepts_quick_search_scope(self):
         items = catalog.find_items(self.runtime, "Sample", limit=5, search_scope="fields", session={})
         self.assertEqual(items[0]["key"], "REG12345")
 
-    def test_backend_selection_is_strict(self):
-        self.runtime.local_api_available = True
-        self.runtime.backend = "sqlite"
-        with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json") as local_api:
-            items = catalog.find_items(self.runtime, "Sample", limit=5)
-        self.assertEqual(items[0]["key"], "REG12345")
-        local_api.assert_not_called()
-
-        self.runtime.backend = "api"
+    def test_catalog_requires_running_zotero(self):
         self.runtime.connector_available = False
-        self.runtime.local_api_available = False
-        with self.assertRaisesRegex(RuntimeError, "--backend api requires"):
+        with self.assertRaisesRegex(RuntimeError, "Zotero must be running"):
             catalog.find_items(self.runtime, "Sample", limit=5)
 
-    def test_api_and_sqlite_hide_the_same_trashed_item(self):
+    def test_live_catalog_hides_trashed_item(self):
         with closing(sqlite3.connect(self.env["sqlite_path"])) as conn:
             conn.execute("INSERT INTO deletedItems VALUES (4, '2026-09-01 10:00:00')")
             conn.commit()
 
-        self.runtime.backend = "sqlite"
-        self.assertEqual(catalog.find_items(self.runtime, "Second Item", limit=5), [])
-
-        self.runtime.backend = "api"
-        self.runtime.connector_available = True
         def live_read(operation, **params):
             data = [{"libraryID": 1, "type": "user"}] if operation == "libraries" else []
             return {"ok": True, "data": data}
@@ -1923,11 +1883,8 @@ class WorkflowCoreTests(unittest.TestCase):
         )
         self.assertEqual(items[0]["libraryID"], 2)
 
-        with mock.patch.object(self.runtime, "local_api_available", True):
-            with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:
-                payload = catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2})
-        self.assertEqual(payload[0]["key"], "GROUPKEY")
-        self.assertIn("/api/groups/42/searches/GSEARCHKEY/items", local_api.call_args.args[1])
+        payload = catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2})
+        self.assertIn("GROUPKEY", [item["key"] for item in payload])
 
     def test_item_notes_and_note_get(self):
         item_notes = catalog.item_notes(self.runtime, "REG12345")
@@ -1939,7 +1896,10 @@ class WorkflowCoreTests(unittest.TestCase):
 
     def test_note_add_builds_child_note_payload(self):
         js_response = {"ok": True, "data": {"key": "NEWNOTE1", "itemID": 9999, "title": "Sample Title"}}
-        with mock.patch.object(jsbridge.JSBridgeClient, "execute_js", return_value=js_response) as exec_js:
+        parent = {"itemID": 1, "key": "REG12345", "libraryID": 1, "typeName": "journalArticle"}
+        with mock.patch.object(notes_mod, "get_item", return_value=parent), mock.patch.object(
+            jsbridge.JSBridgeClient, "execute_js", return_value=js_response
+        ) as exec_js:
             payload = notes_mod.add_note(
                 self.runtime,
                 "REG12345",

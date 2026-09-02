@@ -9,7 +9,6 @@ from typing import Any
 
 from cli_anything.zotero.core import catalog
 from cli_anything.zotero.core.results import result_payload
-from cli_anything.zotero.utils import zotero_sqlite
 
 
 def _norm_doi(value: str | None) -> str:
@@ -169,73 +168,6 @@ def json_dumps_js(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _sqlite_summarize_item(runtime: Any, key: str, *, library_id: int) -> dict[str, Any] | None:
-    """Build a merge-preview style summary from local SQLite (offline fallback)."""
-    sqlite_path = runtime.environment.sqlite_path
-    item = zotero_sqlite.resolve_item(sqlite_path, key, library_id=library_id)
-    if not item:
-        return None
-    tags = [t.get("name") for t in (item.get("tags") or []) if t.get("name")]
-    children = zotero_sqlite.fetch_item_children(sqlite_path, item["itemID"])
-    attachments = []
-    notes = []
-    for child in children:
-        if child.get("typeName") == "attachment":
-            attachments.append(
-                {
-                    "key": child.get("key"),
-                    "title": child.get("title") or "",
-                    "contentType": child.get("contentType") or "",
-                    "filename": child.get("attachmentPath") or "",
-                }
-            )
-        elif child.get("typeName") == "note":
-            notes.append({"key": child.get("key"), "title": (child.get("title") or child.get("notePreview") or "")[:80]})
-
-    # collections membership
-    collections: list[dict[str, Any]] = []
-    try:
-        from contextlib import closing
-
-        with closing(zotero_sqlite.connect_readonly(sqlite_path)) as conn:
-            rows = conn.execute(
-                """
-                SELECT c.collectionID, c.key, c.collectionName
-                FROM collectionItems ci
-                JOIN collections c ON c.collectionID = ci.collectionID
-                WHERE ci.itemID = ?
-                ORDER BY c.collectionName COLLATE NOCASE
-                """,
-                (int(item["itemID"]),),
-            ).fetchall()
-            for row in rows:
-                collections.append(
-                    {
-                        "id": row["collectionID"],
-                        "key": row["key"],
-                        "name": row["collectionName"],
-                    }
-                )
-    except Exception:
-        collections = []
-
-    return {
-        "key": item.get("key"),
-        "title": item.get("title") or "",
-        "DOI": item.get("DOI") or "",
-        "date": item.get("date") or item.get("dateAdded") or "",
-        "itemType": item.get("typeName"),
-        "tags": tags,
-        "collections": collections,
-        "attachments": attachments,
-        "notes": notes,
-        "nAttachments": len(attachments),
-        "nNotes": len(notes),
-        "nTags": len(tags),
-        "nCollections": len(collections),
-    }
-
-
 def _preview_from_summaries(
     keep_key: str,
     merge_keys: list[str],
@@ -302,12 +234,8 @@ def preview_merge(
     merge_keys: list[str],
     *,
     library_id: int = 1,
-    runtime: Any | None = None,
 ) -> dict[str, Any]:
-    """Return a detailed merge preview without modifying the library.
-
-    Prefers JS bridge; falls back to SQLite only in offline mode.
-    """
+    """Return a detailed merge preview without modifying the library."""
     merge_keys = [k for k in merge_keys if k and k != keep_key]
     if not keep_key or not merge_keys:
         return result_payload(
@@ -361,44 +289,12 @@ def preview_merge(
     except Exception as exc:
         bridge_error = str(exc)
 
-    # SQLite offline fallback
-    if (
-        runtime is not None
-        and getattr(runtime, "environment", None) is not None
-        and (getattr(runtime, "backend", "auto") == "sqlite" or not getattr(runtime, "connector_available", False))
-    ):
-        keep_sum = _sqlite_summarize_item(runtime, keep_key, library_id=library_id)
-        if not keep_sum:
-            return result_payload(
-                action="item_merge_preview",
-                ok=False,
-                status="error",
-                code="KEEP_NOT_FOUND",
-                error=f"keep item not found: {keep_key}",
-                bridge_error=bridge_error,
-                preview_source="sqlite",
-            )
-        others = []
-        missing = []
-        for key in merge_keys:
-            summary = _sqlite_summarize_item(runtime, key, library_id=library_id)
-            if summary is None:
-                missing.append(key)
-            else:
-                others.append(summary)
-        payload = _preview_from_summaries(
-            keep_key, merge_keys, keep_sum, others, missing, source="sqlite"
-        )
-        if bridge_error:
-            payload["bridge_error"] = bridge_error
-        return payload
-
     return result_payload(
         action="item_merge_preview",
         ok=False,
         status="error",
         code="BRIDGE_ERROR",
-        error=bridge_error or "bridge preview failed and no runtime for SQLite fallback",
+        error=bridge_error or "bridge preview failed",
         keep=keep_key,
         merge=merge_keys,
     )
@@ -411,7 +307,6 @@ def merge_items(
     *,
     library_id: int = 1,
     dry_run: bool = True,
-    runtime: Any | None = None,
 ) -> dict[str, Any]:
     merge_keys = [k for k in merge_keys if k and k != keep_key]
     if not keep_key or not merge_keys:
@@ -423,7 +318,7 @@ def merge_items(
             error="keep key and at least one other key are required",
         )
 
-    preview = preview_merge(bridge, keep_key, merge_keys, library_id=library_id, runtime=runtime)
+    preview = preview_merge(bridge, keep_key, merge_keys, library_id=library_id)
     if dry_run:
         # Keep action name stable for CLI consumers
         preview["action"] = "item_merge"

@@ -13,7 +13,6 @@ from cli_anything.zotero.utils import zotero_http, zotero_paths
 @dataclass
 class RuntimeContext:
     environment: zotero_paths.ZoteroEnvironment
-    backend: str
     connector_available: bool
     connector_message: str
     local_api_available: bool
@@ -23,7 +22,6 @@ class RuntimeContext:
         payload = self.environment.to_dict()
         payload.update(
             {
-                "backend": self.backend,
                 "connector_available": self.connector_available,
                 "connector_message": self.connector_message,
                 "local_api_available": self.local_api_available,
@@ -33,7 +31,7 @@ class RuntimeContext:
         return payload
 
 
-def build_runtime_context(*, backend: str = "auto", data_dir: str | None = None, profile_dir: str | None = None, executable: str | None = None) -> RuntimeContext:
+def build_runtime_context(*, data_dir: str | None = None, profile_dir: str | None = None, executable: str | None = None) -> RuntimeContext:
     environment = zotero_paths.build_environment(
         explicit_data_dir=data_dir,
         explicit_profile_dir=profile_dir,
@@ -43,21 +41,11 @@ def build_runtime_context(*, backend: str = "auto", data_dir: str | None = None,
     local_api_available, local_api_message = zotero_http.local_api_is_available(environment.port)
     return RuntimeContext(
         environment=environment,
-        backend=backend,
         connector_available=connector_available,
         connector_message=connector_message,
         local_api_available=local_api_available,
         local_api_message=local_api_message,
     )
-
-
-def use_local_api(runtime: RuntimeContext) -> bool:
-    """Return whether a dual-backend read must use the Local API."""
-    if runtime.backend == "sqlite":
-        return False
-    if runtime.backend == "api" and not runtime.local_api_available:
-        raise RuntimeError("--backend api requires the Zotero Local API to be running and enabled")
-    return runtime.local_api_available
 
 
 def require_local_api(runtime: RuntimeContext) -> None:

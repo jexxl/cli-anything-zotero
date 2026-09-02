@@ -111,7 +111,7 @@ def run_doctor(runtime: RuntimeContext, bridge: JSBridgeClient) -> dict[str, Any
     write_ready = bool(
         checks["connector"]["ok"] and checks["plugin"]["ok"] and checks["bridge"]["ok"]
     )
-    read_ready = bool(checks["zotero_app"]["ok"] and runtime.environment.sqlite_path)
+    read_ready = bool(checks["connector"]["ok"] and checks["plugin"]["ok"] and checks["bridge"]["ok"])
 
     return {
         "action": "app_doctor",

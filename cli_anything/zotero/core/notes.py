@@ -10,7 +10,7 @@ from typing import Any
 from cli_anything.zotero.core.catalog import get_item, item_notes
 from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.core import jsbridge
-from cli_anything.zotero.utils import zotero_http, zotero_sqlite
+from cli_anything.zotero.utils import zotero_http
 
 
 def _require_connector(runtime: RuntimeContext) -> None:
@@ -159,5 +159,5 @@ def add_note(
         "parentItemKey": parent_key,
         "parentItemID": parent_item["itemID"],
         "format": fmt,
-        "notePreview": zotero_sqlite.note_preview(note_html),
+        "notePreview": re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", note_html))).strip()[:240],
     }
