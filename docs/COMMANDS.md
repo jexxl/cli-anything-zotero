@@ -50,7 +50,9 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | `item metrics <ref> [--pmid]` | NIH iCite citation metrics | iCite API |
 | `item update <key> --field k=v` | Update metadata fields | JS Bridge |
 | `item tag <key> --add/--remove` | Add or remove tags | JS Bridge |
-| `item delete <key> --confirm` | Delete item permanently | JS Bridge |
+| `item trash <key>` | Move item to Trash | JS Bridge |
+| `item restore <key>` | Restore item from Trash | JS Bridge |
+| `item erase <key> --confirm` | Permanently delete item | JS Bridge |
 | `item add-to-collection <ref> <col>` | Add item to collection | JS Bridge |
 | `item move-to-collection <ref> <col>` | Move item between collections | JS Bridge |
 
@@ -78,8 +80,16 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | `collection fetch-pdfs <key> [--sources ...] [--limit N] [--jsonl-progress] [--resume]` | Zotero + OA cascade; optional resume state | JS Bridge + HTTP |
 | `collection remove-item <col_key> <item_key>` | Remove item from collection (keeps item) | JS Bridge |
 | `collection rename <key> --name/--parent` | Rename or move collection | JS Bridge |
-| `collection delete <key> --confirm` | Delete collection | JS Bridge |
+| `collection delete <key> --confirm` | Move collection to Trash | JS Bridge |
 | `collection use-selected` | Use currently selected collection in Zotero GUI | Connector |
+
+## trash -- Trash Management
+
+| Command | Description | Backend |
+|---------|-------------|---------|
+| `trash list [--type all\|item\|collection\|search]` | List deleted objects | JS Bridge |
+| `trash restore <item\|collection\|search> <key>` | Restore a deleted object | JS Bridge |
+| `trash empty --confirm` | Permanently erase all deleted objects in the current library | JS Bridge |
 
 ## add -- Unified Ingest (preferred for agents)
 

@@ -51,7 +51,7 @@ _DELETION_STATE_JS = (
     "var gp = p && p.parentItemID ? Zotero.Items.get(p.parentItemID) : null; "
     "var deleted = !!(i && i.deleted); "
     "var ancestorDeleted = !!((p && p.deleted) || (gp && gp.deleted)); "
-    "return {deleted: deleted, dateDeleted: null, ancestorDeleted: ancestorDeleted, effectiveDeleted: deleted || ancestorDeleted}; "
+    "return {deleted: deleted, ancestorDeleted: ancestorDeleted, effectiveDeleted: deleted || ancestorDeleted}; "
     "} "
 )
 
@@ -383,7 +383,7 @@ class JSBridgeClient:
                     tags:(data.tags || []).map(t => ({name:t.tag || t.name || String(t), type:t.type || 0})),
                     collections:collections, parentItemID:i.parentItemID || null, parentKey:p ? p.key : null,
                     isAttachment:i.isAttachment(), isNote:i.isNote(), isAnnotation:i.isAnnotation(),
-                    deleted:!!i.deleted, dateDeleted:null,
+                    deleted:!!i.deleted,
                     ancestorDeleted:!!((p && p.deleted) || (gp && gp.deleted)),
                     effectiveDeleted:effectiveDeleted(i), hasPdf:hasPdf, hasTrashedPdf:hasTrashedPdf,
                     contentType:i.isAttachment() ? i.attachmentContentType : null,
@@ -425,13 +425,13 @@ class JSBridgeClient:
                     return {collectionID:c.id, key:c.key, collectionName:c.name,
                         parentCollectionID:c.parentID || null, parentKey:c.parentKey || null,
                         libraryID:c.libraryID, version:c.version, deleted:!!c.deleted,
-                        activeItemCount:active, trashedItemCount:trashed,
-                        itemCount:input.trash === 'include' ? items.length : input.trash === 'only' ? trashed : active};
+                        activeItemCount:active, trashedItemCount:trashed, itemCount:active};
                 });
                 if (input.ref !== undefined && input.ref !== null) {
                     var col = resolveCollection(input.ref, input.libraryID);
                     return col ? rows.find(r => r.collectionID === col.id) || null : null;
                 }
+                rows = rows.filter(r => !r.deleted);
                 if (input.query) rows = rows.filter(r => r.collectionName.toLowerCase().includes(String(input.query).toLowerCase()));
                 return rows.slice(0, input.limit || rows.length);
             }
@@ -489,7 +489,7 @@ class JSBridgeClient:
                     libraryID:s.libraryID, version:s.version, deleted:!!s.deleted,
                     conditions:Object.values(s.getConditions())
                 }));
-                if (input.ref === undefined || input.ref === null) return searches;
+                if (input.ref === undefined || input.ref === null) return searches.filter(s => !s.deleted);
                 var search = /^\d+$/.test(String(input.ref)) ? Zotero.Searches.get(Number(input.ref))
                     : Zotero.Searches.getByLibraryAndKey(input.libraryID, String(input.ref));
                 return search ? searches.find(s => s.savedSearchID === search.id) || null : null;
@@ -609,11 +609,30 @@ class JSBridgeClient:
         return self.execute_js(js, wait_seconds=4)
 
     def restore_item(self, item_key: str, *, library_id: int = 1) -> dict:
+        return self.restore_trash_object("item", item_key, library_id=library_id)
+
+    def restore_trash_object(self, object_type: str, key: str, *, library_id: int = 1) -> dict:
+        resolvers = {
+            "item": "Zotero.Items.getByLibraryAndKey",
+            "collection": "Zotero.Collections.getByLibraryAndKey",
+            "search": "Zotero.Searches.getByLibraryAndKey",
+        }
+        if object_type not in resolvers:
+            raise ValueError(f"Unsupported trash object type: {object_type}")
         js = (
-            f"var key = {_js(item_key)}; var item = Zotero.Items.getByLibraryAndKey({library_id}, key); "
-            "if (!item) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Item not found: ' + key}; } "
-            "item.deleted = false; await item.saveTx(); "
-            "return {ok:true, action:'item_restore', key:item.key, deleted:false};"
+            f"var objectType = {_js(object_type)}; var key = {_js(key)}; "
+            f"var obj = {resolvers[object_type]}({library_id}, key); "
+            "if (!obj) return {ok:false, code:'OBJECT_NOT_FOUND', error:objectType + ' not found: ' + key}; "
+            "if (!obj.deleted) return {ok:false, code:'NOT_TRASHED', error:objectType + ' is not directly in trash: ' + key}; "
+            "var ancestor = obj, deletedAncestor = null; "
+            "while (objectType === 'item' && ancestor.parentItemID) { ancestor = Zotero.Items.get(ancestor.parentItemID); if (ancestor && ancestor.deleted) { deletedAncestor = ancestor; break; } } "
+            "while (objectType === 'collection' && ancestor.parentID) { ancestor = Zotero.Collections.get(ancestor.parentID); if (ancestor && ancestor.deleted) { deletedAncestor = ancestor; break; } } "
+            "if (deletedAncestor) return {ok:false, code:'ANCESTOR_TRASHED', error:'Restore the parent first: ' + deletedAncestor.key, parentKey:deletedAncestor.key}; "
+            "var toRestore = [obj]; "
+            "if (objectType === 'item' && obj.isRegularItem()) { var childIDs = obj.getNotes(true).concat(obj.getAttachments(true)); toRestore.push(...Zotero.Items.get(childIDs)); } "
+            "if (objectType === 'collection') { var descendantIDs = obj.getDescendents(false, 'collection', true).map(c => c.id); toRestore.push(...Zotero.Collections.get(descendantIDs)); } "
+            "var restored = 0; await Zotero.DB.executeTransaction(async () => { for (var candidate of toRestore) { if (candidate.deleted) { candidate.deleted = false; await candidate.save(); restored++; } } }); "
+            "return {ok:true, action:'trash_restore', objectType:objectType, key:obj.key, deleted:false, restored:restored};"
         )
         return self.execute_js(js, wait_seconds=4)
 
@@ -625,29 +644,30 @@ class JSBridgeClient:
         )
         return self.execute_js(js, wait_seconds=4)
 
-    def list_trash(self, *, item_type: str = "all", library_id: int = 1) -> dict:
-        filters = {
-            "all": "true",
-            "regular": "i.isRegularItem()",
-            "note": "i.isNote()",
-            "attachment": "i.isAttachment()",
-            "annotation": "i.isAnnotation()",
-        }
-        if item_type not in filters:
-            raise ValueError(f"Unsupported trash item type: {item_type}")
+    def list_trash(self, *, object_type: str = "all", library_id: int = 1) -> dict:
+        if object_type not in {"all", "item", "collection", "search"}:
+            raise ValueError(f"Unsupported trash object type: {object_type}")
         js = (
-            f"var s = new Zotero.Search(); s.libraryID = {library_id}; "
-            "s.addCondition('deleted', 'true'); var ids = await s.search(); "
-            f"var items = (await Zotero.Items.getAsync(ids)).filter(i => {filters[item_type]}); "
-            "return {ok:true, action:'trash_list', count:items.length, items:items.map(i => "
-            "({key:i.key, itemType:Zotero.ItemTypes.getName(i.itemTypeID), title:i.getField('title'), deleted:!!i.deleted}))};"
+            f"var objectType = {_js(object_type)}, rows = []; "
+            f"if (objectType === 'all' || objectType === 'item') {{ var ids = await Zotero.Items.getDeleted({library_id}, true); "
+            "var objects = await Zotero.Items.getAsync(ids); rows.push(...objects.map(i => ({objectType:'item', key:i.key, "
+            "itemType:Zotero.ItemTypes.getName(i.itemTypeID), title:i.getField('title'), deleted:!!i.deleted}))); } "
+            f"if (objectType === 'all' || objectType === 'collection') {{ var ids = await Zotero.Collections.getDeleted({library_id}, true); "
+            "var objects = await Zotero.Collections.getAsync(ids); rows.push(...objects.map(c => ({objectType:'collection', key:c.key, name:c.name, deleted:!!c.deleted}))); } "
+            f"if (objectType === 'all' || objectType === 'search') {{ var ids = await Zotero.Searches.getDeleted({library_id}, true); "
+            "var objects = await Zotero.Searches.getAsync(ids); rows.push(...objects.map(s => ({objectType:'search', key:s.key, name:s.name, deleted:!!s.deleted}))); } "
+            "return {ok:true, action:'trash_list', count:rows.length, objects:rows};"
         )
         return self.execute_js(js, wait_seconds=8)
 
     def empty_trash(self, *, library_id: int = 1) -> dict:
         js = (
-            f"var erased = await Zotero.Items.emptyTrash({library_id}); "
-            "return {ok:true, action:'trash_empty', erased:erased};"
+            f"var searchIDs = await Zotero.Searches.getDeleted({library_id}, true); "
+            f"var collectionIDs = await Zotero.Collections.getDeleted({library_id}, true); "
+            "await Zotero.Searches.erase(searchIDs); await Zotero.Collections.erase(collectionIDs); "
+            f"var itemCount = await Zotero.Items.emptyTrash({library_id}); await Zotero.purgeDataObjects(); "
+            "return {ok:true, action:'trash_empty', count:itemCount + collectionIDs.length + searchIDs.length, "
+            "erased:{items:itemCount, collections:collectionIDs.length, searches:searchIDs.length}};"
         )
         return self.execute_js(js, wait_seconds=30)
 
@@ -923,10 +943,9 @@ class JSBridgeClient:
     def delete_collection(self, collection_key: str, *, delete_items: bool = False, library_id: int = 1) -> dict:
         js = (
             f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
-            "if (!col) { return 'ERROR: collection not found'; } "
-            f"var name = col.name; "
-            f"{'await col.eraseTx();' if delete_items else 'await col.eraseTx({deleteItems: false});'} "
-            f"return 'DELETED: collection ' + name;"
+            "if (!col) return {ok:false, code:'COLLECTION_NOT_FOUND', error:'Collection not found'}; "
+            f"col.deleted = true; await col.saveTx({{deleteItems:{str(delete_items).lower()}}}); "
+            "return {ok:true, action:'collection_trash', key:col.key, deleted:true};"
         )
         return self.execute_js(js, wait_seconds=4)
 

@@ -211,10 +211,14 @@ zotero-cli --json collection items COLLECTION_KEY
 # Collection statistics (total items, PDF coverage, year/journal distribution)
 zotero-cli --json collection stats COLLECTION_KEY
 
-# Create / rename / delete collection
+# Create / rename / move collection to Trash
 zotero-cli collection create "New Collection"
 zotero-cli collection rename COLLECTION_KEY --name "New Name"
 zotero-cli collection delete COLLECTION_KEY --confirm
+
+# Inspect or restore deleted objects
+zotero-cli trash list --type all
+zotero-cli trash restore collection COLLECTION_KEY
 
 # Add/remove items from collection
 zotero-cli item add-to-collection ITEM_KEY COLLECTION_KEY

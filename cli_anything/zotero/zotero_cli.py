@@ -732,31 +732,28 @@ _trash_option = click.option(
 
 
 @collection.command("list")
-@_trash_option
 @click.pass_context
-def collection_list(ctx: click.Context, trash: str) -> int:
+def collection_list(ctx: click.Context) -> int:
     """List Zotero collections."""
-    emit(ctx, catalog.list_collections(current_runtime(ctx), session=current_session(), trash=trash))
+    emit(ctx, catalog.list_collections(current_runtime(ctx), session=current_session()))
     return 0
 
 
 @collection.command("find")
 @click.argument("query")
 @click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of matches.")
-@_trash_option
 @click.pass_context
-def collection_find_command(ctx: click.Context, query: str, limit: int, trash: str) -> int:
+def collection_find_command(ctx: click.Context, query: str, limit: int) -> int:
     """Find collections by name."""
-    emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, session=current_session(), trash=trash))
+    emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, session=current_session()))
     return 0
 
 
 @collection.command("tree")
-@_trash_option
 @click.pass_context
-def collection_tree_command(ctx: click.Context, trash: str) -> int:
+def collection_tree_command(ctx: click.Context) -> int:
     """Show collections as a hierarchy."""
-    tree = catalog.collection_tree(current_runtime(ctx), session=current_session(), trash=trash)
+    tree = catalog.collection_tree(current_runtime(ctx), session=current_session())
     if root_json_output(ctx):
         emit(ctx, tree)
     else:
@@ -766,11 +763,10 @@ def collection_tree_command(ctx: click.Context, trash: str) -> int:
 
 @collection.command("get")
 @click.argument("ref", required=False)
-@_trash_option
 @click.pass_context
-def collection_get(ctx: click.Context, ref: str | None, trash: str) -> int:
+def collection_get(ctx: click.Context, ref: str | None) -> int:
     """Get a collection by ID, key, or current session selection."""
-    emit(ctx, catalog.get_collection(current_runtime(ctx), ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.get_collection(current_runtime(ctx), ref, session=current_session()))
     return 0
 
 
@@ -926,14 +922,14 @@ def collection_remove_item_command(ctx: click.Context, collection_key: str, item
 
 @collection.command("delete")
 @click.argument("collection_key")
-@click.option("--delete-items", is_flag=True, help="Also delete all items in the collection.")
+@click.option("--delete-items", is_flag=True, help="Also move all items in the collection to trash.")
 @click.option("--confirm", is_flag=True, required=True, help="Required to confirm deletion.")
 @click.pass_context
-@_audited_write("collection_delete")
+@_audited_write("collection_trash")
 def collection_delete_command(ctx: click.Context, collection_key: str, delete_items: bool, confirm: bool) -> int:
-    """Delete a collection (via JS bridge). Requires --confirm."""
+    """Move a collection to trash. Requires --confirm."""
     result = current_bridge(ctx).delete_collection(collection_key, delete_items=delete_items)
-    return emit_js(ctx, result, action="collection_delete")
+    return emit_js(ctx, result, action="collection_trash")
 
 
 @collection.command("rename")
@@ -1026,11 +1022,10 @@ def item_find_command(
 
 @item.command("get")
 @click.argument("ref", required=False)
-@_trash_option
 @click.pass_context
-def item_get(ctx: click.Context, ref: str | None, trash: str) -> int:
+def item_get(ctx: click.Context, ref: str | None) -> int:
     """Get an item by ID, key, or current session selection."""
-    emit(ctx, catalog.get_item(current_runtime(ctx), ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.get_item(current_runtime(ctx), ref, session=current_session()))
     return 0
 
 
@@ -1569,21 +1564,39 @@ def trash() -> None:
 @trash.command("list")
 @click.option(
     "--type",
-    "item_type",
-    type=click.Choice(["all", "regular", "note", "attachment", "annotation"]),
+    "object_type",
+    type=click.Choice(["all", "item", "collection", "search"]),
     default="all",
     show_default=True,
     help="Kind of trashed object to list.",
 )
 @click.pass_context
-def trash_list_command(ctx: click.Context, item_type: str) -> int:
+def trash_list_command(ctx: click.Context, object_type: str) -> int:
     """List objects in Zotero's trash."""
     return emit_js(
         ctx,
         current_bridge(ctx).list_trash(
-            item_type=item_type,
+            object_type=object_type,
             library_id=session_mod.session_library_id(current_session()),
         ),
+    )
+
+
+@trash.command("restore")
+@click.argument("object_type", type=click.Choice(["item", "collection", "search"]))
+@click.argument("key")
+@click.pass_context
+@_audited_write("trash_restore")
+def trash_restore_command(ctx: click.Context, object_type: str, key: str) -> int:
+    """Restore an item, collection, or saved search from trash."""
+    return emit_js(
+        ctx,
+        current_bridge(ctx).restore_trash_object(
+            object_type,
+            key,
+            library_id=session_mod.session_library_id(current_session()),
+        ),
+        action="trash_restore",
     )
 
 

@@ -14,6 +14,7 @@ _ITEM_SUMMARY_FIELDS = (
     "itemID", "key", "libraryID", "typeName", "title", "creators", "date", "dateAdded", "DOI",
     "abstractNote", "hasPdf", "isAttachment", "isNote", "isAnnotation", "parentKey", "notePreview",
     "contentType", "resolvedPath", "annotationText", "annotationComment", "annotationPageLabel",
+    "deleted", "ancestorDeleted", "effectiveDeleted",
 )
 
 
@@ -74,16 +75,16 @@ def list_libraries(runtime: RuntimeContext) -> list[dict[str, Any]]:
     return _live(runtime, "libraries") or []
 
 
-def list_collections(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    return _live(runtime, "collections", libraryID=_default_library(runtime, session), trash=trash) or []
+def list_collections(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    return _live(runtime, "collections", libraryID=_default_library(runtime, session)) or []
 
 
-def find_collections(runtime: RuntimeContext, query: str, *, limit: int = 20, session: dict[str, Any] | None = None, trash: str = "exclude") -> list[dict[str, Any]]:
-    return _live(runtime, "collections", libraryID=_default_library(runtime, session), query=query, limit=limit, trash=trash) or []
+def find_collections(runtime: RuntimeContext, query: str, *, limit: int = 20, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    return _live(runtime, "collections", libraryID=_default_library(runtime, session), query=query, limit=limit) or []
 
 
-def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    collections = list_collections(runtime, session=session, trash=trash)
+def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    collections = list_collections(runtime, session=session)
     children: dict[int | None, list[dict[str, Any]]] = {}
     for collection in collections:
         children.setdefault(collection.get("parentCollectionID"), []).append(collection)
@@ -94,7 +95,7 @@ def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = No
     return build(None)
 
 
-def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> dict[str, Any]:
+def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
     session = session or {}
     resolved = ref if ref is not None else session.get("current_collection")
     if resolved is None:
@@ -102,7 +103,7 @@ def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict
     library_id = resolve_library_id(runtime, session.get("current_library"))
     library_ids = [library_id] if library_id is not None else [int(row["libraryID"]) for row in list_libraries(runtime)]
     collection = next(
-        (found for candidate in library_ids if (found := _live(runtime, "collections", libraryID=candidate, ref=resolved, trash=trash))),
+        (found for candidate in library_ids if (found := _live(runtime, "collections", libraryID=candidate, ref=resolved))),
         None,
     )
     if not collection:
@@ -111,7 +112,7 @@ def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict
 
 
 def collection_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    collection = get_collection(runtime, ref, session=session, trash=trash)
+    collection = get_collection(runtime, ref, session=session)
     items = _live(runtime, "items", libraryID=int(collection["libraryID"]), collectionRef=collection["key"], trash=trash) or []
     return _item_summaries(items)
 
@@ -160,7 +161,7 @@ def find_items(
     return _item_summaries(items)
 
 
-def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> dict[str, Any]:
+def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
     session = session or {}
     resolved = ref if ref is not None else session.get("current_item")
     if resolved is None:
@@ -168,7 +169,7 @@ def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, 
     library_id = resolve_library_id(runtime, session.get("current_library"))
     library_ids = [library_id] if library_id is not None else [int(row["libraryID"]) for row in list_libraries(runtime)]
     item = next(
-        (found for candidate in library_ids if (found := _live(runtime, "items", libraryID=candidate, ref=resolved, trash=trash))),
+        (found for candidate in library_ids if (found := _live(runtime, "items", libraryID=candidate, ref=resolved, trash="include"))),
         None,
     )
     if not item:
@@ -177,19 +178,19 @@ def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, 
 
 
 def item_children(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session, trash="include")
+    item = get_item(runtime, ref, session=session)
     children = _live(runtime, "items", libraryID=int(item["libraryID"]), parentRef=item["key"], trash=trash) or []
     return children if detail else _item_summaries(children)
 
 
 def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session, trash="include")
+    item = get_item(runtime, ref, session=session)
     notes = [row for row in item_children(runtime, item["key"], session=session, trash=trash, detail=True) if row.get("isNote")]
     return notes if detail else _item_summaries(notes)
 
 
 def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session, trash="include")
+    item = get_item(runtime, ref, session=session)
     attachments = [row for row in item_children(runtime, item["key"], session=session, trash=trash, detail=True) if row.get("isAttachment")]
     return attachments if detail else _item_summaries(attachments)
 
@@ -198,7 +199,7 @@ def item_file(runtime: RuntimeContext, ref: str | int | None, session: dict[str,
     item = get_item(runtime, ref, session=session)
     target = item
     if item["typeName"] != "attachment":
-        attachments = item_attachments(runtime, item["key"], session=session, detail=True)
+        attachments = item_attachments(runtime, item["key"], session=session, trash="include", detail=True)
         if not attachments:
             raise RuntimeError(f"No attachment file found for item: {item['key']}")
         target = attachments[0]

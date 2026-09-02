@@ -26,7 +26,7 @@ def get_note(runtime: RuntimeContext, ref: str | int | None, session: dict[str, 
 
 
 def get_item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return item_notes(runtime, ref, session=session, detail=True)
+    return item_notes(runtime, ref, session=session, trash="include", detail=True)
 
 
 def _html_paragraphs(text: str) -> str:

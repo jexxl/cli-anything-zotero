@@ -27,7 +27,7 @@ def export_item(runtime: RuntimeContext, ref: str | int | None, fmt: str, sessio
     item = _resolve_item(runtime, ref, session=session)
     key = str(item["key"])
     scope = local_api_scope(runtime, int(item["libraryID"]))
-    body = zotero_http.local_api_get_text(runtime.environment.port, f"{scope}/items/{key}", params={"format": fmt})
+    body = zotero_http.local_api_get_text(runtime.environment.port, f"{scope}/items/{key}", params={"format": fmt, "includeTrashed": "1"})
     return {"itemKey": key, "libraryID": int(item["libraryID"]), "format": fmt, "content": body}
 
 
@@ -43,7 +43,7 @@ def citation_item(
     _require_local_api(runtime)
     item = _resolve_item(runtime, ref, session=session)
     key = str(item["key"])
-    params: dict[str, Any] = {"format": "json", "include": "citation"}
+    params: dict[str, Any] = {"format": "json", "include": "citation", "includeTrashed": "1"}
     if style:
         params["style"] = style
     if locale:
@@ -75,7 +75,7 @@ def bibliography_item(
     _require_local_api(runtime)
     item = _resolve_item(runtime, ref, session=session)
     key = str(item["key"])
-    params: dict[str, Any] = {"format": "json", "include": "bib"}
+    params: dict[str, Any] = {"format": "json", "include": "bib", "includeTrashed": "1"}
     if style:
         params["style"] = style
     if locale:

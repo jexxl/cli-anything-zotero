@@ -141,7 +141,7 @@ class CliEntrypointTests(unittest.TestCase):
             {"action": "item_update", "ok": True, "status": "success", "key": "ITEMKEY"},
         )
 
-    def test_item_get_trash_modes(self):
+    def test_item_get_includes_trashed_exact_match(self):
         conn = sqlite3.connect(self.env_paths["sqlite_path"])
         try:
             conn.execute("INSERT INTO deletedItems VALUES (4, '2026-09-01 10:00:00')")
@@ -156,9 +156,8 @@ class CliEntrypointTests(unittest.TestCase):
             "--executable", str(self.env_paths["executable"]),
         ]
         with mock.patch.dict("os.environ", {"CLI_ANYTHING_ZOTERO_STATE_DIR": str(Path(self.tmpdir.name) / "state")}, clear=False):
-            self.assertEqual(dispatch(root_args + ["item", "get", "REG67890"]), 1)
             with mock.patch("click.echo") as echo:
-                self.assertEqual(dispatch(root_args + ["item", "get", "REG67890", "--trash", "only"]), 0)
+                self.assertEqual(dispatch(root_args + ["item", "get", "REG67890"]), 0)
         self.assertTrue(json.loads(echo.call_args.args[0])["effectiveDeleted"])
 
     def test_force_installed_mode_requires_real_command(self):
@@ -780,12 +779,17 @@ class CliEntrypointTests(unittest.TestCase):
         item_help = self.run_cli(["item", "--help"])
         trash_help = self.run_cli(["trash", "--help"])
         trash_list_help = self.run_cli(["trash", "list", "--help"])
+        self.assertNotIn("--trash", self.run_cli(["item", "get", "--help"]).stdout)
+        for command in (["collection", "list", "--help"], ["collection", "find", "--help"], ["collection", "tree", "--help"], ["collection", "get", "--help"]):
+            self.assertNotIn("--trash", self.run_cli(command).stdout)
+        self.assertIn("--trash", self.run_cli(["collection", "items", "--help"]).stdout)
         self.assertIn("trash", item_help.stdout)
         self.assertIn("restore", item_help.stdout)
         self.assertIn("erase", item_help.stdout)
         self.assertNotIn("delete", item_help.stdout)
         self.assertIn("empty", trash_help.stdout)
         self.assertIn("list", trash_help.stdout)
-        self.assertIn("[all|regular|note|attachment|annotation]", trash_list_help.stdout)
+        self.assertIn("restore", trash_help.stdout)
+        self.assertIn("[all|item|collection|search]", trash_list_help.stdout)
         self.assertIn("[default:", trash_list_help.stdout)
         self.assertIn("all]", trash_list_help.stdout)

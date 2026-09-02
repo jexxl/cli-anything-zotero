@@ -1963,6 +1963,8 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertIn("new Zotero.Search()", code)
         self.assertIn("'quicksearch-' + input.searchScope", code)
         self.assertIn("descendants.push", code)
+        self.assertIn("rows.filter(r => !r.deleted)", code)
+        self.assertIn("searches.filter(s => !s.deleted)", code)
 
     def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
         client = jsbridge.JSBridgeClient(port=23119)
@@ -1979,16 +1981,26 @@ class WorkflowCoreTests(unittest.TestCase):
             self.assertIn("Zotero.Items.trashTx", execute.call_args.args[0])
             client.restore_item("REG12345")
             self.assertIn("deleted = false", execute.call_args.args[0])
+            self.assertIn("ANCESTOR_TRASHED", execute.call_args.args[0])
+            self.assertIn("getNotes(true).concat(obj.getAttachments(true))", execute.call_args.args[0])
             client.erase_item("REG12345")
             self.assertIn("eraseTx", execute.call_args.args[0])
             client.list_trash()
-            self.assertIn("filter(i => true)", execute.call_args.args[0])
-            client.list_trash(item_type="regular")
-            self.assertIn("filter(i => i.isRegularItem())", execute.call_args.args[0])
-            client.list_trash(item_type="annotation")
-            self.assertIn("filter(i => i.isAnnotation())", execute.call_args.args[0])
-            with self.assertRaisesRegex(ValueError, "Unsupported trash item type"):
-                client.list_trash(item_type="item")
+            self.assertIn("Zotero.Items.getDeleted", execute.call_args.args[0])
+            self.assertIn("Zotero.Collections.getDeleted", execute.call_args.args[0])
+            self.assertIn("Zotero.Searches.getDeleted", execute.call_args.args[0])
+            client.list_trash(object_type="collection")
+            self.assertIn("objectType === 'collection'", execute.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, "Unsupported trash object type"):
+                client.list_trash(object_type="note")
+            client.empty_trash()
+            self.assertIn("Zotero.Searches.erase", execute.call_args.args[0])
+            self.assertIn("Zotero.Collections.erase", execute.call_args.args[0])
+            self.assertIn("Zotero.Items.emptyTrash", execute.call_args.args[0])
+            client.delete_collection("COLLAAAA", delete_items=True)
+            self.assertIn("col.deleted = true", execute.call_args.args[0])
+            self.assertIn("saveTx({deleteItems:true})", execute.call_args.args[0])
+            self.assertNotIn("eraseTx", execute.call_args.args[0])
 
     def test_item_context_aggregates_exports_and_links(self):
         with mock.patch.object(self.runtime, "local_api_available", True):

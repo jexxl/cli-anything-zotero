@@ -12,7 +12,7 @@ from cli_anything.zotero.utils import openai_api
 
 _ITEM_CONTEXT_INTERNAL_FIELDS = {
     "ancestorDeleted", "attachmentPath", "collections", "contentType", "creators", "dateAdded",
-    "dateDeleted", "dateModified", "deleted", "effectiveDeleted", "hasPdf", "hasTrashedPdf",
+    "dateModified", "deleted", "effectiveDeleted", "hasPdf", "hasTrashedPdf",
     "isAnnotation", "isAttachment", "isNote", "itemID", "itemType", "itemTypeID", "key", "libraryID",
     "linkMode", "noteContent", "notePreview", "noteText", "parentItem", "parentItemID", "parentKey",
     "relations", "resolvedPath", "tags", "title", "typeName", "version",
@@ -101,7 +101,7 @@ def build_item_context(
     session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     item = get_item(runtime, ref, session=session)
-    attachments = item_attachments(runtime, item["key"], session=session, detail=True)
+    attachments = item_attachments(runtime, item["key"], session=session, trash="include", detail=True)
     notes: list[dict[str, Any]] = []
     if include_notes:
         notes = notes_core.get_item_notes(runtime, item["key"], session=session)
