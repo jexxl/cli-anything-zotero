@@ -1442,14 +1442,13 @@ def item_metrics_command(ctx: click.Context, ref: str, is_pmid: bool) -> int:
             item_data = catalog.get_item(current_runtime(ctx), ref, session=current_session())
         except RuntimeError as exc:
             raise click.ClickException(str(exc)) from exc
-        fields = item_data.get("fields", {})
         pmid = None
         # Check direct PMID field first (Zotero 7+ stores PMID as a dedicated field)
-        if fields.get("PMID"):
-            pmid = str(fields["PMID"]).strip()
+        if item_data.get("PMID"):
+            pmid = str(item_data["PMID"]).strip()
         else:
             # Fallback: parse PMID from the extra field text
-            extra = fields.get("extra") or ""
+            extra = item_data.get("extra") or ""
             for line in extra.splitlines():
                 stripped = line.strip()
                 if stripped.upper().startswith("PMID:"):

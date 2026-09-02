@@ -835,10 +835,11 @@ class SQLiteInspectionTests(unittest.TestCase):
         tree = zotero_sqlite.build_collection_tree(collections)
         self.assertIn("Sample Collection", [entry["collectionName"] for entry in tree])
 
-    def test_resolve_item_includes_fields_creators_tags(self):
+    def test_resolve_item_flattens_fields_and_includes_creators_tags(self):
         item = zotero_sqlite.resolve_item(self.env["sqlite_path"], "REG12345")
         self.assertEqual(item["title"], "Sample Title")
-        self.assertEqual(item["fields"]["title"], "Sample Title")
+        self.assertNotIn("fields", item)
+        self.assertEqual(item["url"], "https://example.com/paper")
         self.assertEqual(item["creators"][0]["lastName"], "Lovelace")
         self.assertEqual(item["tags"][0]["name"], "sample-tag")
 
@@ -1942,6 +1943,22 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertIn("deletionState(a).effectiveDeleted", code)
         with self.assertRaises(ValueError):
             client.search_fulltext("query", trash="invalid")
+
+    def test_catalog_items_never_return_duplicate_fields(self):
+        client = jsbridge.JSBridgeClient(port=23119)
+        item = {"key": "REG12345", "abstractNote": "Abstract", "fields": {"abstractNote": "Abstract"}}
+        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": [item.copy()]}):
+            result = client.catalog_read("items", libraryID=1)
+        self.assertNotIn("fields", result["data"][0])
+
+        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": [item.copy()]}):
+            result = client.catalog_read("search_items", libraryID=1, ref="SEARCH01")
+        self.assertNotIn("fields", result["data"][0])
+
+        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": item.copy()}):
+            result = client.catalog_read("items", libraryID=1, ref="REG12345")
+        self.assertNotIn("fields", result["data"])
+        self.assertEqual(result["data"]["abstractNote"], "Abstract")
 
     def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
         client = jsbridge.JSBridgeClient(port=23119)

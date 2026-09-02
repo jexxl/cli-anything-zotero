@@ -437,7 +437,8 @@ def _normalize_item(conn: sqlite3.Connection, row: sqlite3.Row, include_related:
         item[field] = bool(item.get(field))
     if item.get("DOI") is None:
         item["DOI"] = ""
-    item["fields"] = _fetch_item_fields(conn, int(row["itemID"])) if include_related else {}
+    if include_related:
+        item.update(_fetch_item_fields(conn, int(row["itemID"])))
     item["creators"] = _fetch_item_creators(conn, int(row["itemID"])) if include_related else []
     item["tags"] = _fetch_item_tags(conn, int(row["itemID"])) if include_related else []
     item["isAttachment"] = row["typeName"] == "attachment"

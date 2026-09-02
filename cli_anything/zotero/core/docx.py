@@ -808,18 +808,17 @@ def _placeholder_notes(placeholders: list[dict[str, Any]], invalid_placeholders:
 
 
 def _item_summary(item: dict[str, Any]) -> dict[str, Any]:
-    fields = item.get("fields") or {}
-    date_text = str(fields.get("date") or item.get("date") or "")
+    date_text = str(item.get("date") or "")
     year_match = re.search(r"\d{4}", date_text)
     return {
         "itemID": item.get("itemID"),
         "key": item.get("key"),
         "libraryID": item.get("libraryID"),
         "typeName": item.get("typeName"),
-        "title": item.get("title") or fields.get("title") or "",
+        "title": item.get("title") or "",
         "year": year_match.group(0) if year_match else None,
-        "doi": fields.get("DOI") or fields.get("doi"),
-        "pmid": fields.get("PMID") or fields.get("pmid"),
+        "doi": item.get("DOI") or item.get("doi"),
+        "pmid": item.get("PMID") or item.get("pmid"),
     }
 
 

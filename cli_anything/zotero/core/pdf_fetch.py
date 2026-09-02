@@ -260,7 +260,7 @@ def fetch_pdf_for_item(
         )
 
     has_pdf = bool(item.get("hasPdf"))
-    doi = (item.get("DOI") or (item.get("fields") or {}).get("DOI") or "").strip()
+    doi = (item.get("DOI") or "").strip()
 
     if has_pdf and not force:
         return result_payload(

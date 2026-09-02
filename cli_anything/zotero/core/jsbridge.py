@@ -497,7 +497,13 @@ class JSBridgeClient:
             }
             return {ok:false, code:'UNSUPPORTED_READ', error:'Unsupported catalog operation: ' + input.operation};
         """
-        return self.execute_js(js, wait_seconds=20)
+        result = self.execute_js(js, wait_seconds=20)
+        data = result.get("data")
+        if operation in {"items", "search_items"}:
+            for item in data if isinstance(data, list) else [data]:
+                if isinstance(item, dict):
+                    item.pop("fields", None)
+        return result
 
     # ── Item operations ───────────────────────────────────────────
 

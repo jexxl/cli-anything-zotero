@@ -94,7 +94,7 @@ def build_index(zotero_sqlite: str, *, batch_size: int = 20, items: list[dict] |
 
     if items is not None:
         rows = [
-            (item.get("key"), item.get("title"), (item.get("fields") or {}).get("abstractNote"))
+            (item.get("key"), item.get("title"), item.get("abstractNote"))
             for item in items
             if not (item.get("isAttachment") or item.get("isNote") or item.get("isAnnotation"))
         ]

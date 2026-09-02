@@ -10,6 +10,15 @@ from cli_anything.zotero.core import rendering
 from cli_anything.zotero.utils import openai_api
 
 
+_ITEM_CONTEXT_INTERNAL_FIELDS = {
+    "ancestorDeleted", "attachmentPath", "collections", "contentType", "creators", "dateAdded",
+    "dateDeleted", "dateModified", "deleted", "effectiveDeleted", "hasPdf", "hasTrashedPdf",
+    "isAnnotation", "isAttachment", "isNote", "itemID", "itemType", "itemTypeID", "key", "libraryID",
+    "linkMode", "noteContent", "notePreview", "noteText", "parentItem", "parentItemID", "parentKey",
+    "relations", "resolvedPath", "tags", "title", "typeName", "version",
+}
+
+
 def _creator_line(item: dict[str, Any]) -> str:
     creators = item.get("creators") or []
     if not creators:
@@ -24,10 +33,9 @@ def _creator_line(item: dict[str, Any]) -> str:
 
 
 def _link_payload(item: dict[str, Any]) -> dict[str, str]:
-    fields = item.get("fields") or {}
     links: dict[str, str] = {}
-    url = fields.get("url")
-    doi = fields.get("DOI") or fields.get("doi")
+    url = item.get("url")
+    doi = item.get("DOI") or item.get("doi")
     if url:
         links["url"] = str(url)
     if doi:
@@ -38,7 +46,6 @@ def _link_payload(item: dict[str, Any]) -> dict[str, str]:
 
 def _prompt_context(payload: dict[str, Any]) -> str:
     item = payload["item"]
-    fields = item.get("fields") or {}
     lines = [
         f"Title: {item.get('title') or ''}",
         f"Item Key: {item.get('key') or ''}",
@@ -47,11 +54,9 @@ def _prompt_context(payload: dict[str, Any]) -> str:
     creator_line = _creator_line(item)
     if creator_line:
         lines.append(f"Creators: {creator_line}")
-    for field_name in sorted(fields):
-        if field_name == "title":
-            continue
-        value = fields.get(field_name)
-        if value not in (None, ""):
+    for field_name in sorted(item):
+        value = item.get(field_name)
+        if field_name not in _ITEM_CONTEXT_INTERNAL_FIELDS and value not in (None, "") and not isinstance(value, (dict, list)):
             lines.append(f"{field_name}: {value}")
 
     links = payload.get("links") or {}

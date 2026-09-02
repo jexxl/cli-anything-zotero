@@ -222,7 +222,7 @@ def _sqlite_summarize_item(runtime: Any, key: str, *, library_id: int) -> dict[s
     return {
         "key": item.get("key"),
         "title": item.get("title") or "",
-        "DOI": item.get("DOI") or (item.get("fields") or {}).get("DOI") or "",
+        "DOI": item.get("DOI") or "",
         "date": item.get("date") or item.get("dateAdded") or "",
         "itemType": item.get("typeName"),
         "tags": tags,
