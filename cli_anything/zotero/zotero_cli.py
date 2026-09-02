@@ -1570,8 +1570,8 @@ def trash() -> None:
 @click.option(
     "--type",
     "item_type",
-    type=click.Choice(["item", "note", "attachment"]),
-    default="item",
+    type=click.Choice(["all", "regular", "note", "attachment", "annotation"]),
+    default="all",
     show_default=True,
     help="Kind of trashed object to list.",
 )

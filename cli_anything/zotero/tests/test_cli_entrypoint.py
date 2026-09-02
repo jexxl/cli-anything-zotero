@@ -779,9 +779,13 @@ class CliEntrypointTests(unittest.TestCase):
 
         item_help = self.run_cli(["item", "--help"])
         trash_help = self.run_cli(["trash", "--help"])
+        trash_list_help = self.run_cli(["trash", "list", "--help"])
         self.assertIn("trash", item_help.stdout)
         self.assertIn("restore", item_help.stdout)
         self.assertIn("erase", item_help.stdout)
         self.assertNotIn("delete", item_help.stdout)
         self.assertIn("empty", trash_help.stdout)
         self.assertIn("list", trash_help.stdout)
+        self.assertIn("[all|regular|note|attachment|annotation]", trash_list_help.stdout)
+        self.assertIn("[default:", trash_list_help.stdout)
+        self.assertIn("all]", trash_list_help.stdout)

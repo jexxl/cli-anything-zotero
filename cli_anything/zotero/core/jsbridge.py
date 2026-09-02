@@ -625,12 +625,20 @@ class JSBridgeClient:
         )
         return self.execute_js(js, wait_seconds=4)
 
-    def list_trash(self, *, item_type: str = "item", library_id: int = 1) -> dict:
+    def list_trash(self, *, item_type: str = "all", library_id: int = 1) -> dict:
+        filters = {
+            "all": "true",
+            "regular": "i.isRegularItem()",
+            "note": "i.isNote()",
+            "attachment": "i.isAttachment()",
+            "annotation": "i.isAnnotation()",
+        }
+        if item_type not in filters:
+            raise ValueError(f"Unsupported trash item type: {item_type}")
         js = (
-            f"var kind = {_js(item_type)}; var s = new Zotero.Search(); s.libraryID = {library_id}; "
+            f"var s = new Zotero.Search(); s.libraryID = {library_id}; "
             "s.addCondition('deleted', 'true'); var ids = await s.search(); "
-            "var items = (await Zotero.Items.getAsync(ids)).filter(i => "
-            "kind === 'note' ? i.isNote() : kind === 'attachment' ? i.isAttachment() : i.isRegularItem()); "
+            f"var items = (await Zotero.Items.getAsync(ids)).filter(i => {filters[item_type]}); "
             "return {ok:true, action:'trash_list', count:items.length, items:items.map(i => "
             "({key:i.key, itemType:Zotero.ItemTypes.getName(i.itemTypeID), title:i.getField('title'), deleted:!!i.deleted}))};"
         )

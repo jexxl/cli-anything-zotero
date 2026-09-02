@@ -1981,6 +1981,14 @@ class WorkflowCoreTests(unittest.TestCase):
             self.assertIn("deleted = false", execute.call_args.args[0])
             client.erase_item("REG12345")
             self.assertIn("eraseTx", execute.call_args.args[0])
+            client.list_trash()
+            self.assertIn("filter(i => true)", execute.call_args.args[0])
+            client.list_trash(item_type="regular")
+            self.assertIn("filter(i => i.isRegularItem())", execute.call_args.args[0])
+            client.list_trash(item_type="annotation")
+            self.assertIn("filter(i => i.isAnnotation())", execute.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, "Unsupported trash item type"):
+                client.list_trash(item_type="item")
 
     def test_item_context_aggregates_exports_and_links(self):
         with mock.patch.object(self.runtime, "local_api_available", True):
