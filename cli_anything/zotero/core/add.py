@@ -60,7 +60,6 @@ def add_doi(
         key=imported.get("key"),
         title=imported.get("title"),
         source=imported.get("source"),
-        import_result=imported,
     )
     if not payload["ok"] or not payload.get("key") or not fetch_pdf:
         return payload
@@ -157,7 +156,7 @@ def add_arxiv(
                 error=str(exc),
                 arxiv_id=aid,
                 DOI=doi,
-                import_result=imported,
+                import_error=imported.get("error"),
             )
 
     payload = result_payload(
@@ -170,7 +169,6 @@ def add_arxiv(
         DOI=imported.get("DOI") or doi,
         arxiv_id=aid,
         source=imported.get("source"),
-        import_result=imported,
     )
     if payload["ok"] and payload.get("key") and fetch_pdf:
         sources = pdf_fetch.parse_sources(pdf_sources or "zotero,arxiv,unpaywall")
@@ -341,7 +339,6 @@ def add_bibtex(
         code="IMPORTED" if ok else "IMPORT_FAILED",
         imported_count=imported.get("imported_count"),
         items=imported.get("items"),
-        import_result=imported,
         error=None if ok else "bibtex import failed",
     )
 
@@ -385,7 +382,6 @@ def add_file(
                 code="IMPORTED",
                 path=str(source),
                 kind="json",
-                import_result=imported,
                 imported_count=imported.get("submitted_count"),
             )
         imported = imports_mod.import_file(
@@ -402,7 +398,6 @@ def add_file(
             code="IMPORTED",
             path=str(source),
             kind=suffix.lstrip("."),
-            import_result=imported,
             imported_count=imported.get("imported_count"),
         )
 
@@ -434,7 +429,6 @@ def add_file(
                     DOI=doi,
                     key=key,
                     title=imported.get("title"),
-                    import_result=imported,
                     attach_result=attach.get("data"),
                     error=None if attach.get("ok") else attach.get("error"),
                 )

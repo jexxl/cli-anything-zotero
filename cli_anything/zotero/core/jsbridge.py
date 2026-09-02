@@ -351,6 +351,9 @@ class JSBridgeClient:
             }
             async function itemRow(i) {
                 var data = i.toJSON();
+                var typeName = data.itemType;
+                delete data.itemType;
+                delete data.parentItem;
                 var p = i.parentItemID ? Zotero.Items.get(i.parentItemID) : null;
                 var gp = p && p.parentItemID ? Zotero.Items.get(p.parentItemID) : null;
                 var path = null;
@@ -359,7 +362,7 @@ class JSBridgeClient:
                 }
                 var collections = (i.getCollections ? i.getCollections() : []).map(id => {
                     var c = Zotero.Collections.get(id);
-                    return c ? {collectionID:c.id, key:c.key, collectionName:c.name, name:c.name} : {collectionID:id};
+                    return c ? {collectionID:c.id, key:c.key, collectionName:c.name} : {collectionID:id};
                 });
                 var hasPdf = i.isRegularItem() && i.getAttachments(true).some(id => {
                     var a = Zotero.Items.get(id);
@@ -373,9 +376,9 @@ class JSBridgeClient:
                 var noteText = noteContent ? noteContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : null;
                 return Object.assign({}, data, {
                     itemID:i.id, key:i.key, libraryID:i.libraryID, itemTypeID:i.itemTypeID,
-                    typeName:data.itemType, title:i.getField('title') || '', DOI:i.getField('DOI') || '',
+                    typeName:typeName, title:i.getField('title') || '', DOI:i.getField('DOI') || '',
                     date:i.getField('date') || '', dateAdded:i.dateAdded, dateModified:i.dateModified,
-                    fields:data, creators:data.creators || [],
+                    creators:data.creators || [],
                     tags:(data.tags || []).map(t => ({name:t.tag || t.name || String(t), type:t.type || 0})),
                     collections:collections, parentItemID:i.parentItemID || null, parentKey:p ? p.key : null,
                     isAttachment:i.isAttachment(), isNote:i.isNote(), isAnnotation:i.isAnnotation(),
@@ -418,7 +421,7 @@ class JSBridgeClient:
                     var items = c.getChildItems(true, true).map(id => Zotero.Items.get(id)).filter(Boolean);
                     var active = items.filter(i => !effectiveDeleted(i)).length;
                     var trashed = items.length - active;
-                    return {collectionID:c.id, key:c.key, collectionName:c.name, name:c.name,
+                    return {collectionID:c.id, key:c.key, collectionName:c.name,
                         parentCollectionID:c.parentID || null, parentKey:c.parentKey || null,
                         libraryID:c.libraryID, version:c.version, deleted:!!c.deleted,
                         activeItemCount:active, trashedItemCount:trashed,
@@ -472,7 +475,7 @@ class JSBridgeClient:
             }
             if (input.operation === 'searches') {
                 var searches = Zotero.Searches.getByLibrary(input.libraryID).map(s => ({
-                    savedSearchID:s.id, key:s.key, savedSearchName:s.name, name:s.name,
+                    savedSearchID:s.id, key:s.key, savedSearchName:s.name,
                     libraryID:s.libraryID, version:s.version, deleted:!!s.deleted,
                     conditions:Object.values(s.getConditions())
                 }));
@@ -497,13 +500,7 @@ class JSBridgeClient:
             }
             return {ok:false, code:'UNSUPPORTED_READ', error:'Unsupported catalog operation: ' + input.operation};
         """
-        result = self.execute_js(js, wait_seconds=20)
-        data = result.get("data")
-        if operation in {"items", "search_items"}:
-            for item in data if isinstance(data, list) else [data]:
-                if isinstance(item, dict):
-                    item.pop("fields", None)
-        return result
+        return self.execute_js(js, wait_seconds=20)
 
     # ── Item operations ───────────────────────────────────────────
 

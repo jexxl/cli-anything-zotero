@@ -1607,6 +1607,7 @@ class ImportCoreTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["action"], "add_doi")
         self.assertEqual(payload["key"], "NEWITEM1")
+        self.assertNotIn("import_result", payload)
 
     def test_csl_json_conversion(self):
         from cli_anything.zotero.core.csl import csl_item_to_connector, normalize_import_json_payload
@@ -1964,21 +1965,16 @@ class WorkflowCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.search_fulltext("query", trash="invalid")
 
-    def test_catalog_items_never_return_duplicate_fields(self):
+    def test_catalog_js_does_not_create_duplicate_fields_or_aliases(self):
         client = jsbridge.JSBridgeClient(port=23119)
-        item = {"key": "REG12345", "abstractNote": "Abstract", "fields": {"abstractNote": "Abstract"}}
-        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": [item.copy()]}):
-            result = client.catalog_read("items", libraryID=1)
-        self.assertNotIn("fields", result["data"][0])
-
-        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": [item.copy()]}):
-            result = client.catalog_read("search_items", libraryID=1, ref="SEARCH01")
-        self.assertNotIn("fields", result["data"][0])
-
-        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": item.copy()}):
-            result = client.catalog_read("items", libraryID=1, ref="REG12345")
-        self.assertNotIn("fields", result["data"])
-        self.assertEqual(result["data"]["abstractNote"], "Abstract")
+        with mock.patch.object(client, "execute_js", return_value={"ok": True, "data": []}) as execute:
+            client.catalog_read("items", libraryID=1)
+        code = execute.call_args.args[0]
+        self.assertNotIn("fields:data", code)
+        self.assertIn("delete data.itemType", code)
+        self.assertIn("delete data.parentItem", code)
+        self.assertNotIn("collectionName:c.name, name:c.name", code)
+        self.assertNotIn("savedSearchName:s.name, name:s.name", code)
 
     def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
         client = jsbridge.JSBridgeClient(port=23119)
