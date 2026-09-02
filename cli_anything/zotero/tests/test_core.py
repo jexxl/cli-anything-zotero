@@ -1831,6 +1831,10 @@ class WorkflowCoreTests(unittest.TestCase):
         with mock.patch.object(self.runtime, "local_api_available", False):
             items = catalog.find_items(self.runtime, "Sample", limit=10, session={})
         self.assertEqual(items[0]["key"], "REG12345")
+        self.assertEqual(
+            set(items[0]),
+            {"itemID", "key", "libraryID", "typeName", "title", "dateAdded", "DOI", "hasPdf"},
+        )
 
         exact = catalog.find_items(self.runtime, "Sample Title", exact_title=True, limit=10, session={})
         self.assertEqual(exact[0]["itemID"], 1)
@@ -1840,7 +1844,16 @@ class WorkflowCoreTests(unittest.TestCase):
         self.runtime.connector_available = True
 
         def live_read(operation, **params):
-            data = [{"libraryID": 1, "type": "user"}] if operation == "libraries" else [{"key": "LIVEITEM", "title": "Live"}]
+            data = [{"libraryID": 1, "type": "user"}] if operation == "libraries" else [{
+                "itemID": 9,
+                "key": "LIVEITEM",
+                "libraryID": 1,
+                "typeName": "journalArticle",
+                "title": "Live",
+                "abstractNote": "Abstract",
+                "deleted": False,
+                "noteContent": None,
+            }]
             return {"ok": True, "data": data}
 
         with (
@@ -1848,7 +1861,14 @@ class WorkflowCoreTests(unittest.TestCase):
             mock.patch.object(zotero_sqlite, "fetch_items", side_effect=AssertionError("SQLite must not be opened")),
         ):
             items = catalog.list_items(self.runtime, limit=1)
-        self.assertEqual(items[0]["key"], "LIVEITEM")
+        self.assertEqual(items, [{
+            "itemID": 9,
+            "key": "LIVEITEM",
+            "libraryID": 1,
+            "typeName": "journalArticle",
+            "title": "Live",
+            "abstractNote": "Abstract",
+        }])
 
     def test_collection_scoped_item_find_sqlite(self):
         items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, session={})

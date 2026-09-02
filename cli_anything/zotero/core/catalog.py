@@ -9,6 +9,17 @@ from cli_anything.zotero.core.discovery import RuntimeContext
 from cli_anything.zotero.utils import zotero_http, zotero_sqlite
 
 SEARCH_SCOPES = ("titleCreatorYear", "fields", "everything")
+_ITEM_SUMMARY_FIELDS = (
+    "itemID", "key", "libraryID", "typeName", "title", "creators", "date", "dateAdded", "DOI",
+    "abstractNote", "hasPdf", "isAttachment", "isNote", "isAnnotation",
+)
+
+
+def _item_summaries(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {field: item[field] for field in _ITEM_SUMMARY_FIELDS if item.get(field) not in (None, "", False, [], {})}
+        for item in items
+    ]
 
 
 def _use_live(runtime: RuntimeContext) -> bool:
@@ -138,8 +149,10 @@ def use_selected_collection(runtime: RuntimeContext) -> dict[str, Any]:
 
 def list_items(runtime: RuntimeContext, session: dict[str, Any] | None = None, limit: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
     if _use_live(runtime):
-        return _live(runtime, "items", libraryID=_default_library(runtime, session), limit=limit, trash=trash) or []
-    return zotero_sqlite.fetch_items(_require_sqlite(runtime), library_id=_default_library(runtime, session), limit=limit, trash=trash)
+        items = _live(runtime, "items", libraryID=_default_library(runtime, session), limit=limit, trash=trash) or []
+    else:
+        items = zotero_sqlite.fetch_items(_require_sqlite(runtime), library_id=_default_library(runtime, session), limit=limit, trash=trash)
+    return _item_summaries(items)
 
 
 def find_items(
@@ -162,7 +175,7 @@ def find_items(
     library_id = int(collection["libraryID"]) if collection else _default_library(runtime, session)
 
     if _use_live(runtime):
-        return _live(
+        items = _live(
             runtime,
             "items",
             libraryID=library_id,
@@ -173,17 +186,18 @@ def find_items(
             limit=limit,
             trash=trash,
         ) or []
-
-    collection_id = int(collection["collectionID"]) if collection else None
-    return zotero_sqlite.find_items_by_title(
-        _require_sqlite(runtime),
-        query,
-        library_id=library_id,
-        collection_id=collection_id,
-        limit=limit,
-        exact_title=exact_title,
-        trash=trash,
-    )
+    else:
+        collection_id = int(collection["collectionID"]) if collection else None
+        items = zotero_sqlite.find_items_by_title(
+            _require_sqlite(runtime),
+            query,
+            library_id=library_id,
+            collection_id=collection_id,
+            limit=limit,
+            exact_title=exact_title,
+            trash=trash,
+        )
+    return _item_summaries(items)
 
 
 def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> dict[str, Any]:
