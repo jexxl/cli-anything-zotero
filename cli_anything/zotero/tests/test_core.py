@@ -1973,6 +1973,7 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertNotIn("fields:data", code)
         self.assertIn("delete data.itemType", code)
         self.assertIn("delete data.parentItem", code)
+        self.assertIn("delete data.note", code)
         self.assertNotIn("collectionName:c.name, name:c.name", code)
         self.assertNotIn("savedSearchName:s.name, name:s.name", code)
 

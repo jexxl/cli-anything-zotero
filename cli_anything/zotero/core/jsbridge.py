@@ -354,6 +354,7 @@ class JSBridgeClient:
                 var typeName = data.itemType;
                 delete data.itemType;
                 delete data.parentItem;
+                delete data.note;
                 var p = i.parentItemID ? Zotero.Items.get(i.parentItemID) : null;
                 var gp = p && p.parentItemID ? Zotero.Items.get(p.parentItemID) : null;
                 var path = null;
