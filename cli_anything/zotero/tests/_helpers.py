@@ -336,6 +336,20 @@ def fake_zotero_http_server(
                     return []
                 collection_id = int(collection["collectionID"])
             if input_data.get("query"):
+                scope = str(input_data.get("searchScope") or "everything")
+                if scope in {"fields", "everything"} and not input_data.get("exact"):
+                    query = str(input_data["query"]).lower()
+                    rows = zotero_sqlite.fetch_items(
+                        sqlite_file,
+                        library_id=library_id,
+                        collection_id=collection_id,
+                        trash=trash,
+                    )
+                    for parent in rows:
+                        rows.extend(zotero_sqlite.fetch_item_children(sqlite_file, parent["itemID"], trash=trash))
+                    return [row for row in rows if query in json.dumps(row, ensure_ascii=False).lower()][
+                        : int(input_data.get("limit") or 20)
+                    ]
                 return zotero_sqlite.find_items_by_title(
                     sqlite_file,
                     str(input_data["query"]),

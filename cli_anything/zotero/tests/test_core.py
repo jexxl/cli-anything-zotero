@@ -1850,6 +1850,9 @@ class WorkflowCoreTests(unittest.TestCase):
     def test_all_catalog_item_lists_return_fixed_summaries(self):
         routes = (
             catalog.collection_items(self.runtime, "COLLAAAA"),
+            catalog.item_children(self.runtime, "REG12345"),
+            catalog.item_notes(self.runtime, "REG12345"),
+            catalog.item_attachments(self.runtime, "REG67890"),
             catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2}),
             catalog.tag_items(self.runtime, "sample-tag"),
         )
@@ -1864,6 +1867,13 @@ class WorkflowCoreTests(unittest.TestCase):
     def test_item_find_accepts_quick_search_scope(self):
         items = catalog.find_items(self.runtime, "Sample", limit=5, search_scope="fields", session={})
         self.assertEqual(items[0]["key"], "REG12345")
+
+    def test_item_find_searches_note_content_by_default(self):
+        items = catalog.find_items(self.runtime, "Example note", limit=5, session={})
+        self.assertEqual(items[0]["key"], "NOTEKEY")
+        self.assertEqual(items[0]["notePreview"], "Example note")
+        scoped = catalog.find_items(self.runtime, "Example note", collection_ref="COLLAAAA", limit=5, session={})
+        self.assertEqual(scoped[0]["key"], "NOTEKEY")
 
     def test_catalog_requires_running_zotero(self):
         self.runtime.connector_available = False
@@ -1902,9 +1912,11 @@ class WorkflowCoreTests(unittest.TestCase):
         item_notes = catalog.item_notes(self.runtime, "REG12345")
         self.assertEqual(len(item_notes), 1)
         self.assertEqual(item_notes[0]["notePreview"], "Example note")
+        self.assertNotIn("noteText", item_notes[0])
 
         note = notes_mod.get_note(self.runtime, "NOTEKEY")
         self.assertEqual(note["noteText"], "Example note")
+        self.assertEqual(notes_mod.get_item_notes(self.runtime, "REG12345")[0]["noteText"], "Example note")
 
     def test_note_add_builds_child_note_payload(self):
         js_response = {"ok": True, "data": {"key": "NEWNOTE1", "itemID": 9999, "title": "Sample Title"}}
@@ -1950,6 +1962,7 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertNotIn("savedSearchName:s.name, name:s.name", code)
         self.assertIn("new Zotero.Search()", code)
         self.assertIn("'quicksearch-' + input.searchScope", code)
+        self.assertIn("descendants.push", code)
 
     def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
         client = jsbridge.JSBridgeClient(port=23119)

@@ -992,7 +992,7 @@ def item_list(ctx: click.Context, limit: int, trash: str) -> int:
     "--scope",
     "search_scope",
     type=click.Choice(catalog.SEARCH_SCOPES),
-    default="titleCreatorYear",
+    default="fields",
     show_default=True,
     help="Zotero quick-search scope.",
 )

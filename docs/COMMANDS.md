@@ -27,7 +27,7 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 
 | Command | Description | Backend |
 |---------|-------------|---------|
-| `item find <query> [--scope titleCreatorYear\|fields\|everything]` | Keyword search with Zotero quick-search scope control | JS Bridge |
+| `item find <query> [--scope titleCreatorYear\|fields\|everything]` | Zotero quick search (`fields` by default, including notes; `everything` adds full content) | JS Bridge |
 | `item list [--limit N]` | List recent items | JS Bridge |
 | `item get <ref>` | Full item details | JS Bridge |
 | `item children <ref>` | Child items (attachments, notes) | JS Bridge |

@@ -12,7 +12,8 @@ SEARCH_SCOPES = ("titleCreatorYear", "fields", "everything")
 TRASH_MODES = ("exclude", "include", "only")
 _ITEM_SUMMARY_FIELDS = (
     "itemID", "key", "libraryID", "typeName", "title", "creators", "date", "dateAdded", "DOI",
-    "abstractNote", "hasPdf", "isAttachment", "isNote", "isAnnotation",
+    "abstractNote", "hasPdf", "isAttachment", "isNote", "isAnnotation", "parentKey", "notePreview",
+    "contentType", "resolvedPath", "annotationText", "annotationComment", "annotationPageLabel",
 )
 
 
@@ -133,7 +134,7 @@ def find_items(
     collection_ref: str | None = None,
     limit: int = 20,
     exact_title: bool = False,
-    search_scope: str = "titleCreatorYear",
+    search_scope: str = "fields",
     session: dict[str, Any] | None = None,
     trash: str = "exclude",
 ) -> list[dict[str, Any]]:
@@ -175,26 +176,29 @@ def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, 
     return item
 
 
-def item_children(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+def item_children(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
     item = get_item(runtime, ref, session=session, trash="include")
-    return _live(runtime, "items", libraryID=int(item["libraryID"]), parentRef=item["key"], trash=trash) or []
+    children = _live(runtime, "items", libraryID=int(item["libraryID"]), parentRef=item["key"], trash=trash) or []
+    return children if detail else _item_summaries(children)
 
 
-def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
     item = get_item(runtime, ref, session=session, trash="include")
-    return [row for row in item_children(runtime, item["key"], session=session, trash=trash) if row.get("isNote")]
+    notes = [row for row in item_children(runtime, item["key"], session=session, trash=trash, detail=True) if row.get("isNote")]
+    return notes if detail else _item_summaries(notes)
 
 
-def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
     item = get_item(runtime, ref, session=session, trash="include")
-    return [row for row in item_children(runtime, item["key"], session=session, trash=trash) if row.get("isAttachment")]
+    attachments = [row for row in item_children(runtime, item["key"], session=session, trash=trash, detail=True) if row.get("isAttachment")]
+    return attachments if detail else _item_summaries(attachments)
 
 
 def item_file(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
     item = get_item(runtime, ref, session=session)
     target = item
     if item["typeName"] != "attachment":
-        attachments = item_attachments(runtime, item["key"], session=session)
+        attachments = item_attachments(runtime, item["key"], session=session, detail=True)
         if not attachments:
             raise RuntimeError(f"No attachment file found for item: {item['key']}")
         target = attachments[0]
@@ -225,7 +229,7 @@ def get_search(runtime: RuntimeContext, ref: str | int | None, session: dict[str
     return search
 
 
-def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> Any:
+def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
     search = get_search(runtime, ref, session=session)
     items = _live(runtime, "search_items", libraryID=int(search["libraryID"]), ref=search["key"], trash=trash) or []
     return _item_summaries(items)

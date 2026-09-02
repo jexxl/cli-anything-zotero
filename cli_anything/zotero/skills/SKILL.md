@@ -33,7 +33,7 @@ Agent-native CLI for Zotero 7/8/9 desktop. 40+ commands across live Zotero integ
 ### Search & Discovery
 
 ```bash
-# Keyword search
+# Keyword search across metadata, tags, notes, and annotations
 zotero-cli item find "query" --limit 10
 
 # Search all Zotero fields, tags, notes, and annotations

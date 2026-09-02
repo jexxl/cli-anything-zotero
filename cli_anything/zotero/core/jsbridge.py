@@ -451,6 +451,16 @@ class JSBridgeClient:
                     var collection = resolveCollection(input.collectionRef, input.libraryID);
                     if (!collection) return [];
                     items = collection.getChildItems(true, true).map(id => Zotero.Items.get(id));
+                    var descendants = [];
+                    for (var scopedItem of items.filter(Boolean)) {
+                        var attachmentIDs = scopedItem.isRegularItem() ? scopedItem.getAttachments(true) : [];
+                        descendants.push(...(scopedItem.isRegularItem() ? scopedItem.getNotes(true) : []), ...attachmentIDs);
+                        for (var attachmentID of attachmentIDs) {
+                            var attachment = Zotero.Items.get(attachmentID);
+                            if (attachment) descendants.push(...attachment.getAnnotations(true).map(a => a.id));
+                        }
+                    }
+                    items.push(...descendants.map(id => Zotero.Items.get(id)));
                 } else {
                     items = await Zotero.Items.getAll(input.libraryID, false, true, false);
                 }

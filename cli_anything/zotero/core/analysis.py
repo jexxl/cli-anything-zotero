@@ -101,7 +101,7 @@ def build_item_context(
     session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     item = get_item(runtime, ref, session=session)
-    attachments = item_attachments(runtime, item["key"], session=session)
+    attachments = item_attachments(runtime, item["key"], session=session, detail=True)
     notes: list[dict[str, Any]] = []
     if include_notes:
         notes = notes_core.get_item_notes(runtime, item["key"], session=session)
