@@ -14,14 +14,7 @@ class AgentHarnessPackagingTests(unittest.TestCase):
         required = [
             HARNESS_ROOT / "setup.py",
             HARNESS_ROOT / "pyproject.toml",
-            HARNESS_ROOT / "docs" / "ROADMAP.md",
-            HARNESS_ROOT / "docs" / "TODO.md",
-            HARNESS_ROOT / "skill_generator.py",
-            HARNESS_ROOT / "templates" / "SKILL.md.template",
-            HARNESS_ROOT / "cli_anything" / "zotero" / "README.md",
             HARNESS_ROOT / "cli_anything" / "zotero" / "zotero_cli.py",
-            HARNESS_ROOT / "cli_anything" / "zotero" / "skills" / "SKILL.md",
-            HARNESS_ROOT / "cli_anything" / "zotero" / "tests" / "TEST.md",
         ]
         for path in required:
             self.assertTrue(path.is_file(), msg=f"missing required file: {path}")
@@ -41,25 +34,3 @@ class AgentHarnessPackagingTests(unittest.TestCase):
         self.assertIn('PACKAGE_NAME = "cli-anything-zotero"', setup_text)
         self.assertIn("zotero-cli=cli_anything.zotero.zotero_cli:entrypoint", setup_text)
         self.assertNotIn("zotero-mcp=", setup_text)
-
-    def test_skill_generator_regenerates_skill(self):
-        output_path = HARNESS_ROOT / "tmp-SKILL.md"
-        try:
-            result = subprocess.run(
-                [sys.executable, str(HARNESS_ROOT / "skill_generator.py"), str(HARNESS_ROOT), "--output", str(output_path)],
-                cwd=HARNESS_ROOT,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(result.returncode, 0, msg=result.stderr)
-            content = output_path.read_text(encoding="utf-8")
-            self.assertIn("cli-anything-zotero", content)
-            self.assertIn("## Important Constraints", content)
-            self.assertIn("require Zotero's Local API to be enabled", content)
-            self.assertIn("## Command Groups", content)
-            self.assertIn("### App", content)
-            self.assertIn("### Item", content)
-            self.assertIn("### Note", content)
-            self.assertIn("| `add` |", content)
-        finally:
-            output_path.unlink(missing_ok=True)

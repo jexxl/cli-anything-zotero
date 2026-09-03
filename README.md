@@ -1,336 +1,86 @@
 # cli-anything-zotero
 
-[![PyPI](https://img.shields.io/pypi/v/cli-anything-zotero?color=blue)](https://pypi.org/project/cli-anything-zotero/)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)
-[![License](https://img.shields.io/github/license/PiaoyangGuohai1/cli-anything-zotero)](LICENSE)
-[![GitHub release](https://img.shields.io/github/v/release/PiaoyangGuohai1/cli-anything-zotero)](https://github.com/PiaoyangGuohai1/cli-anything-zotero/releases)
-[![GitHub stars](https://img.shields.io/github/stars/PiaoyangGuohai1/cli-anything-zotero)](https://github.com/PiaoyangGuohai1/cli-anything-zotero/stargazers)
+基于 [上游项目](https://github.com/PiaoyangGuohai1/cli-anything-zotero)，仅以 **Zotero 9** 为兼容目标。
 
-**Let AI manage your Zotero library.**
+## 安装与更新
 
-[中文文档](docs/README_zh.md) | English | [Roadmap](docs/ROADMAP.md) | [TODO](docs/TODO.md) | [Commands](docs/COMMANDS.md)
+需要 Python 3.10+、uv 和运行中的 Zotero 9。在仓库根目录执行：
 
-> **MCP legacy notice:** `v0.9.5` is the final release with the `zotero-mcp` command and `cli-anything-zotero[mcp]` extra. New releases are CLI/SDK-first. Existing MCP users should pin `pip install "cli-anything-zotero[mcp]==0.9.5"` or use the `legacy/mcp` branch.
+```powershell
+uv tool install --editable .
+zotero-cli app install-plugin
+```
 
----
+首次安装插件：在 Zotero 的“工具 → 插件”中选择“从文件安装插件”，打开命令输出的 `.xpi`，然后重启 Zotero。
 
-## For Non-Programmers
+```powershell
+zotero-cli --json app doctor
+zotero-cli --json app plugin-status
+```
 
-This tool is designed to be **used by AI, not memorized by you**. After a simple install (~3 minutes), just talk to your AI assistant in plain language:
+按 `doctor` 的 `next_steps` 处理缺失配置。更新代码后，可编辑安装直接使用本地源码；依赖或入口变化时重新运行 `uv tool install --editable . --force`。插件变化时重新执行 `app install-plugin` 并重启 Zotero。
 
-> "Find papers about diabetes and kidney disease in my Zotero library"
->
-> "Import this DOI into my CKM collection: 10.1038/s41586-024-07871-6"
->
-> "Export all papers in my thesis collection as BibTeX"
->
-> "Find PDFs for items in my review collection that are missing them"
+## 日常使用
 
-**All you need to do:**
-1. Follow the [Installation](#installation) steps below
-2. Tell your AI assistant (Claude Code, Cursor, etc.) what you need
-3. That's it
+```powershell
+zotero-cli --help
+zotero-cli item --help
+zotero-cli --json item find "关键词"
+zotero-cli --json item get ITEMKEY
+zotero-cli --json collection tree
+zotero-cli --json add doi "10.1038/s41586-024-07871-6" --collection COLLECTIONKEY
+zotero-cli --json item fetch-pdf ITEMKEY
+zotero-cli item export ITEMKEY --format bibtex
+```
 
----
+具体参数查 `zotero-cli <命令> --help`。供脚本或 AI 调用时使用 `--json`，检查退出码及返回的 `ok`、`status`；写操作记录可用 `zotero-cli audit tail` 查看。
 
-## What It Does
+- `item get`、`collection get` 省略引用时读取 Zotero 当前选择；其他对象操作显式传入 key。
+- 群组库使用 `zotero-cli --library <ID> ...`。库范围查询和写入默认使用个人库；显式 key 的精确读取可跨库查找，遇到歧义需指定库。
+- 导入使用指定合集或库根目录，不隐式使用 GUI 选择。后续操作复用返回的 key 和 libraryID。
 
-Built on [CLI-Anything](https://github.com/HKUDS/CLI-Anything) by [HKUDS](https://github.com/HKUDS), this tool gives AI agents full access to your local Zotero library through a **JS Bridge** — a lightweight Zotero plugin that exposes a privileged JavaScript endpoint.
+## DOCX 引用
 
-**Prerequisite:** the **Zotero desktop app must be running**. This is intentional — we automate the local client (Connector, Local API, CLI Bridge), not a cloud-only API substitute.
+草稿使用真实条目 key 的占位符，如 `{{zotero:ITEMKEY}}` 或 `{{zotero:KEY1,KEY2}}`。
 
-**Key capabilities:**
-- **Search & browse** — keyword search, full-text PDF search, collection tree, tags
-- **Import** — from DOI, PMID, RIS/BibTeX files, or JSON
-- **Export** — BibTeX, CSL-JSON, RIS, CSV, formatted citations
-- **PDF management** — attach files, auto-find PDFs online, search annotations
-- **Write operations** — update metadata, manage tags, add notes, trigger sync
-- **DOCX citations** — turn `{{zotero:ITEMKEY}}` placeholders into static text or refreshable Zotero fields (see below)
-- **Advanced** — execute arbitrary Zotero JS, semantic search with local embeddings, AI analysis
-
-All write operations run locally through the JS Bridge — no API key or internet connection required.
-
-### DOCX citations: static vs dynamic
-
-AI-authored drafts should use placeholders such as `{{zotero:ITEMKEY}}` or
-`{{zotero:KEY1,KEY2}}`, then convert them with the `docx` commands.
-
-| Mode | Command | Output | Extra software |
-|------|---------|--------|----------------|
-| **Static** (default for simple finals) | `docx render-citations` or `docx cite --mode static` | Plain-text citations + static bibliography | **No.** Only `pip install` + JS Bridge + running Zotero (Local API). |
-| **Dynamic** (refreshable fields) | `docx insert-citations` or `docx cite --mode dynamic` | Real Zotero fields in Word/LibreOffice + refreshable bibliography | **Yes — extra stack required** (see table below). |
-| **Auto** | `docx cite --mode auto` | Picks dynamic if the stack is ready, else static | Same as dynamic when available |
-
-**Dynamic mode is optional and is not installed by `pip` alone.** You also need:
-
-| Requirement | Why |
-|-------------|-----|
-| Zotero Desktop (running) | Source library + word-processor integration |
-| CLI Bridge plugin (`zotero-cli app install-plugin`) | Local privileged bridge used by conversion |
-| [LibreOffice](https://www.libreoffice.org/) | Opens/saves the DOCX during field insertion |
-| [Zotero LibreOffice plugin](https://www.zotero.org/support/word_processor_plugin_installation) | Creates refreshable citation/bibliography fields |
-
-Check the machine before relying on dynamic mode:
-
-```bash
+```powershell
+zotero-cli --json docx cite draft.docx --output cited.docx --mode static
 zotero-cli --json docx doctor
+zotero-cli --json docx cite draft.docx --output cited.docx --mode dynamic
 ```
 
-If `doctor` reports missing LibreOffice / the LO add-in / Bridge, use **static**
-mode (or install the missing pieces). On macOS the full dynamic path is tested
-end-to-end; on Windows/Linux, `doctor` works but auto open/save may still need
-manual LibreOffice interaction until verified.
+`static` 生成普通文本引用和参考文献；`dynamic` 生成可刷新的字段，额外需要 LibreOffice 及 Zotero LibreOffice 插件。`auto` 根据环境选择模式。Windows 的动态打开/保存可能需要手动操作，以实际转换结果为准；排错时使用 `--debug-dir`。
 
-One-shot when you are unsure:
+## 配置
 
-```bash
-zotero-cli --json docx cite draft.docx --output draft-cited.docx --mode auto --force
+通常自动发现本地 Zotero；需要覆盖时在 PowerShell 中用 `$env:变量名 = "值"` 设置。
+
+| 环境变量 | 用途 / 默认值 |
+| --- | --- |
+| `ZOTERO_PROFILE_DIR` | 指定 Zotero profile 目录 |
+| `ZOTERO_DATA_DIR` | 指定数据目录 |
+| `ZOTERO_EXECUTABLE` | 指定 Zotero 可执行文件 |
+| `ZOTERO_HTTP_PORT` | 本地端口，默认 `23119` |
+| `ZOTERO_LOCALE` | GUI 自动化语言，默认 `en`，可选 `zh` |
+| `ZOTERO_EMBED_API` | 嵌入接口，默认 `http://127.0.0.1:8080/v1/embeddings` |
+| `ZOTERO_EMBED_MODEL` / `ZOTERO_EMBED_KEY` | 嵌入模型 / 密钥；模型默认 `nomic-embed-text` |
+| `ZOTERO_VECTOR_DB` | 向量索引，默认 `~/Zotero/cli-anything-vectors.sqlite` |
+| `OPENAI_API_KEY` | `item analyze` 使用的密钥 |
+| `CLI_ANYTHING_ZOTERO_OPENAI_URL` | 分析接口，默认 OpenAI Chat Completions 地址 |
+
+语义搜索先运行 `item build-index`，再使用 `item semantic-search` 或 `item similar`。
+
+## 开发与测试
+
+```powershell
+uv venv
+uv pip install -e ".[dev]"
+uv run --no-sync pytest cli_anything/zotero/tests -q
+uv run --no-sync zotero-cli --help
 ```
 
----
+测试默认不连接真实文献库。需要真实读取测试时设置 `CLI_ANYTHING_ZOTERO_ENABLE_LIVE_E2E=1`；写入测试还需 `CLI_ANYTHING_ZOTERO_ENABLE_WRITE_E2E=1` 和 `CLI_ANYTHING_ZOTERO_IMPORT_TARGET=<测试合集key>`，会修改真实库。
 
-## CLI-First Usage
+运行时通过 CLI Bridge 读取目录和执行 JS，通过 Local API 渲染/导出，通过 Connector 导入；不直接读写 `zotero.sqlite`。
 
-Commands are stateless. Use `--library <id>` before the command for a group library.
-`item get` / `collection get` without a reference read the current GUI selection;
-other object commands require explicit references. Session and REPL commands have
-been removed; see [target selection and migration](docs/COMMANDS.md#targets-and-library-scope).
-
-`cli-anything-zotero` is now maintained as a CLI/SDK-first tool. The primary interface is the `zotero-cli` shell command, which works well for Codex, Claude Code, Cursor, shell scripts, and other agents that can run terminal commands.
-
-For legacy MCP users, install the frozen MCP release explicitly:
-
-```bash
-pip install "cli-anything-zotero[mcp]==0.9.5"
-```
-
-The `legacy/mcp` branch and the `v0.9.5` release remain available, but MCP receives no new feature maintenance after that line.
-
----
-
-## Installation
-
-**Prerequisites:** Python 3.10+, Zotero 7/8/9 (running).
-
-### Step 1: Install the package
-
-```bash
-pip install cli-anything-zotero
-```
-
-This installs the `zotero-cli` command. The old `cli-anything-zotero` command remains as a compatibility alias.
-
-### Step 2: Install the JS Bridge Plugin (one-time, both modes)
-
-```bash
-zotero-cli app install-plugin
-```
-
-First install requires manual steps in Zotero:
-1. The command generates a `.xpi` file and prints its path
-2. In Zotero: **Tools → Plugins → gear icon → Install Plugin From File...**
-3. Select the `.xpi` file, then **restart Zotero**
-
-> After the first install, future upgrades via `app install-plugin` are automatic.
-
-For existing users upgrading to the dynamic DOCX citation workflow, update both
-the Python package and the Zotero bridge plugin:
-
-```bash
-python -m pip install -U cli-anything-zotero
-zotero-cli app install-plugin
-# restart Zotero
-zotero-cli app plugin-status
-zotero-cli docx doctor
-```
-
-### Step 3: Set up your AI client
-
-No client-specific setup is required. Tell your AI assistant that `zotero-cli` is available; it can run `zotero-cli --help` to discover commands.
-
-Verify it works:
-
-```bash
-zotero-cli app ping
-zotero-cli js "return Zotero.version"
-```
-
-### Troubleshooting
-
-| Problem | Solution |
-|---------|----------|
-| `Cannot resolve Zotero profile directory` | Launch Zotero at least once first |
-| Plugin not appearing | Restart Zotero after installing the `.xpi` |
-| `endpoint_active: false` | Plugin failed to load — reinstall via Zotero UI |
-| Windows: `pip` not recognized | Close and reopen PowerShell after installing Python |
-
----
-
-## Usage (CLI Mode)
-
-**Search & Browse**
-```bash
-zotero-cli item find "machine learning"
-zotero-cli item search-fulltext "CRISPR"
-zotero-cli collection tree
-```
-
-**Import**
-```bash
-# Preferred agent ingest
-zotero-cli --json add doi "10.1038/s41586-024-07871-6" --tag "review" --fetch-pdf
-zotero-cli --json add arxiv 2602.02093 --collection COLLECTION_KEY
-zotero-cli --json add file ./paper.pdf
-zotero-cli --json add bibtex ./refs.bib --collection COLLECTION_KEY
-
-# Lower-level import still available
-zotero-cli import doi "10.1038/s41586-024-07871-6" --no-translator
-zotero-cli --json item fetch-pdf ITEM_KEY --sources zotero,unpaywall,arxiv
-zotero-cli --json collection fetch-pdfs COLLECTION_KEY --limit 20 --jsonl-progress
-
-# DOCX one-shot citations
-zotero-cli --json docx cite draft.docx --output draft-cited.docx --mode auto --force
-
-# Audit recent write ops
-zotero-cli --json audit tail --limit 20
-```
-
-**Read & Export**
-```bash
-zotero-cli item get ITEM_KEY
-zotero-cli item find "keyword" --scope fields
-zotero-cli item export ITEM_KEY --format bibtex
-zotero-cli export bib --items KEY1,KEY2 --output refs.bib
-zotero-cli item citation ITEM_KEY
-zotero-cli item context ITEM_KEY              # LLM-ready context
-zotero-cli docx inspect-citations draft.docx  # detect Zotero/EndNote/static citation fields
-zotero-cli docx validate-placeholders draft.docx
-zotero-cli docx render-citations draft.docx --output draft-static.docx --force
-zotero-cli docx doctor
-zotero-cli docx insert-citations draft.docx --output draft-zotero.docx --force
-```
-
-For AI-authored DOCX workflows, use Zotero-bound placeholders such as
-`{{zotero:ITEMKEY}}` or `{{zotero:KEY1,KEY2}}`, then choose the final output
-mode (details and **extra software requirements** are under
-[DOCX citations: static vs dynamic](#docx-citations-static-vs-dynamic)):
-
-- Static citations: `docx render-citations` replaces placeholders with ordinary citation text and appends a static bibliography. Easiest path; **no LibreOffice**. Cannot be refreshed by the Zotero word processor plugin.
-- Dynamic citations: `docx insert-citations` converts placeholders into real Zotero/LibreOffice fields and creates or updates a refreshable bibliography field. Needs **LibreOffice + Zotero LO add-in + Bridge** on top of Zotero Desktop.
-
-AI agents should ask the user which mode they want when the request is
-ambiguous. If the user only wants a simple final DOCX and has not installed
-LibreOffice, prefer static citations. Always run `docx doctor` before promising
-dynamic conversion.
-
-Recommended AI protocol:
-
-1. `zotero-cli --json docx validate-placeholders <input.docx>`
-2. If the user wants editable references / refresh support:
-   - `zotero-cli --json docx doctor`
-   - `zotero-cli --json docx insert-citations <input.docx> --output <final.docx> --force`
-   - If conversion fails, report the failing layer from `doctor` and ask the user for next steps.
-3. If the user wants static output or dynamic is unavailable:
-   - `zotero-cli --json docx render-citations <input.docx> --output <final.docx> --force`
-
-Keep these files only as handoff artifacts:
-- Placeholder draft (`<input.docx>`)
-- Final converted draft (`<final.docx>`)
-- No intermediate DOCX should be exposed unless `--debug-dir` is explicitly requested.
-
-Platform support for this optional workflow:
-- macOS: tested end-to-end with automatic open, conversion, save, and Word-compatible DOCX output.
-- Windows/Linux: the base CLI works, and `docx doctor` can report missing dependencies. Full automatic LibreOffice open/save for dynamic DOCX citations still needs real Windows/Linux desktop validation; users may need to open or save the LibreOffice document manually until platform automation is verified.
-
-`validate-placeholders`, `zoterify-preflight`, and `zoterify-probe` are
-diagnostics for setup or failure cases. Add `--debug-dir` only when you want
-JSON artifacts for troubleshooting.
-`docx prepare-zotero-import` exists only as an experimental debugging command;
-it is not a supported writing workflow after Zotero 9 + LibreOffice testing.
-`docx insert-citations` and `docx render-citations` are the two supported outputs
-for AI-authored citation insertion.
-`item citation` and `item bibliography` render static previews; they are not
-refreshable Word/LibreOffice Zotero fields. BIB export is a separate export
-feature and is not part of the DOCX writing workflow.
-
-**Write & Manage**
-```bash
-zotero-cli item update KEY --field title="New Title"
-zotero-cli item tag KEY --add "important"
-zotero-cli item attach KEY ./paper.pdf
-zotero-cli item find-pdf KEY
-zotero-cli note add KEY --text "My note"
-zotero-cli sync
-```
-
-**Advanced**
-```bash
-zotero-cli item search-annotations "risk"
-zotero-cli item annotations KEY
-zotero-cli item metrics KEY                   # NIH citation metrics
-zotero-cli collection stats COLLECTION_KEY
-zotero-cli js "return await Zotero.Items.getAll(1).then(i => i.length)"
-```
-
-Full command reference: **[docs/COMMANDS.md](docs/COMMANDS.md)**
-
----
-
-## Optional Features
-
-These require extra services. Everything else works without them.
-
-### Semantic Search
-
-Any OpenAI-compatible `/v1/embeddings` endpoint ([Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), OpenAI, etc.).
-
-```bash
-zotero-cli item build-index                            # one-time
-zotero-cli item semantic-search "cardiovascular risk"
-zotero-cli item similar ITEM_KEY
-```
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ZOTERO_EMBED_API` | `http://127.0.0.1:8080/v1/embeddings` | Embedding API endpoint |
-| `ZOTERO_EMBED_MODEL` | `nomic-embed-text` | Model name |
-| `ZOTERO_EMBED_KEY` | *(empty)* | API key (if needed) |
-
-### AI Analysis
-
-```bash
-export OPENAI_API_KEY=sk-...
-zotero-cli item analyze ITEM_KEY --question "What are the main findings?"
-```
-
----
-
-## Legacy MCP Users
-
-MCP support is frozen at `v0.9.5`. To keep using the previous MCP server, install:
-
-```bash
-pip install "cli-anything-zotero[mcp]==0.9.5"
-```
-
-You can also use the `legacy/mcp` branch for source installs. Starting with `v1.0.0`, the maintained package installs only CLI/SDK surfaces and no longer provides the `zotero-mcp` command.
-
-## Related Projects
-
-There are several great tools in the Zotero ecosystem. Each has different strengths depending on your use case:
-
-| | **cli-anything-zotero** | [zotero-mcp](https://github.com/54yyyu/zotero-mcp) | [zotero-cli-cc](https://github.com/Agents365-ai/zotero-cli-cc) | [pyzotero-cli](https://github.com/chriscarrollsmith/pyzotero-cli) |
-|---|---|---|---|---|
-| **Approach** | Local JS Bridge | Web API + MCP | Web API + CLI | Web API + CLI |
-| **Best for** | Local-first, full control | MCP-native workflows | Agent-driven research | Scripting & automation |
-| **Write ops** | Local (no API key) | Via Web API | Via Web API | Via Web API |
-| **MCP support** | Legacy via v0.9.5 | Yes | 45 tools | No |
-| **Terminal CLI** | Yes | No | Yes | Yes |
-| **Zotero JS access** | Yes | No | No | No |
-| **License** | Apache 2.0 | MIT | CC BY-NC 4.0 | MIT |
-
----
-
-## License
-
-[Apache 2.0](LICENSE)
+许可证：[Apache 2.0](LICENSE)。

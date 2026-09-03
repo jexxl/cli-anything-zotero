@@ -41,11 +41,6 @@ setup(
     long_description=LONG_DESCRIPTION,
     long_description_content_type="text/markdown",
     url="https://github.com/PiaoyangGuohai1/cli-anything-zotero",
-    project_urls={
-        "Issues": "https://github.com/PiaoyangGuohai1/cli-anything-zotero/issues",
-        "Documentation": "https://github.com/PiaoyangGuohai1/cli-anything-zotero#installation",
-        "Changelog": "https://github.com/PiaoyangGuohai1/cli-anything-zotero/releases",
-    },
     keywords=[
         "zotero", "cli", "reference-manager", "bibliography",
         "ai-agents", "ai", "llm", "academic", "research-tools",
@@ -81,9 +76,6 @@ setup(
     },
     package_data={
         "cli_anything.zotero": [
-            "README.md",
-            "skills/SKILL.md",
-            "tests/TEST.md",
             "plugin/zotero-cli-bridge/manifest.json",
             "plugin/zotero-cli-bridge/bootstrap.js",
         ],
