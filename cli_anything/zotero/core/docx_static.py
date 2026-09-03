@@ -28,7 +28,7 @@ def render_static_citations(
     style: str = DEFAULT_STYLE,
     locale: str = DEFAULT_LOCALE,
     bibliography: str = DEFAULT_BIBLIOGRAPHY,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Replace Zotero placeholders in a DOCX with static citation text."""
@@ -38,7 +38,7 @@ def render_static_citations(
     if output_path.exists() and not overwrite:
         raise FileExistsError(f"Output already exists: {output_path}")
 
-    validation = docx_tools.validate_placeholders(runtime, source_path, session=session)
+    validation = docx_tools.validate_placeholders(runtime, source_path, library_id=library_id)
     if not validation["ok"]:
         raise ValueError("DOCX placeholders are not ready for static citation rendering.")
     if not validation["placeholder_count"]:
@@ -51,7 +51,7 @@ def render_static_citations(
             "Zotero Local API is not available after launching Zotero. "
             "Open Zotero, enable the Local API, then rerun this command."
         )
-    rendered_items = _render_items(runtime, item_by_key, style=style, locale=locale, session=session)
+    rendered_items = _render_items(runtime, item_by_key, style=style, locale=locale, library_id=library_id)
     root = ET.fromstring(docx_tools._read_document_xml(source_path))
     rendered_placeholders = _replace_placeholders_with_static_text(root, rendered_items)
     bibliography_entries: list[dict[str, str]] = []
@@ -102,7 +102,7 @@ def _render_items(
     *,
     style: str,
     locale: str,
-    session: dict[str, Any] | None,
+    library_id: int | None,
 ) -> dict[str, dict[str, str]]:
     rendered: dict[str, dict[str, str]] = {}
     for key in sorted(item_by_key):
@@ -112,7 +112,7 @@ def _render_items(
             key,
             style=style,
             locale=locale,
-            session=session,
+            library_id=library_id,
         ).get("citation") or ""
         bibliography = _render_with_startup_retry(
             rendering.bibliography_item,
@@ -120,7 +120,7 @@ def _render_items(
             key,
             style=style,
             locale=locale,
-            session=session,
+            library_id=library_id,
         ).get("bibliography") or ""
         rendered[key] = {
             "citation": _plain_text(str(citation)),

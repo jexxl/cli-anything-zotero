@@ -116,7 +116,7 @@ def validate_placeholders(
     path: str | Path,
     *,
     sample_limit: int = 10,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
     """Validate DOCX Zotero placeholders against the local Zotero database."""
     report = inspect_placeholders(path, sample_limit=sample_limit)
@@ -126,7 +126,7 @@ def validate_placeholders(
 
     for key in report["unique_keys"]:
         try:
-            item = catalog.get_item(runtime, key, session=session)
+            item = catalog.get_item(runtime, key, library_id=library_id)
         except Exception as exc:
             missing_keys.append(key)
             errors[key] = str(exc)
@@ -155,11 +155,11 @@ def zoterify_preflight(
     path: str | Path,
     *,
     sample_limit: int = 10,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     check_external: bool = True,
 ) -> dict[str, Any]:
     """Check whether a placeholder DOCX is ready for Zotero/LibreOffice conversion."""
-    placeholder_report = validate_placeholders(runtime, path, sample_limit=sample_limit, session=session)
+    placeholder_report = validate_placeholders(runtime, path, sample_limit=sample_limit, library_id=library_id)
     citation_report = inspect_citations(path, sample_limit=sample_limit)
     placeholder_check = _placeholder_preflight_check(placeholder_report)
     existing_field_check = {
@@ -204,7 +204,7 @@ def prepare_zotero_import_document(
     style: str = "http://www.zotero.org/styles/apa",
     locale: str = "en-US",
     sample_limit: int = 10,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     check_external: bool = True,
     overwrite: bool = False,
 ) -> dict[str, Any]:
@@ -223,7 +223,7 @@ def prepare_zotero_import_document(
         runtime,
         source_path,
         sample_limit=sample_limit,
-        session=session,
+        library_id=library_id,
         check_external=check_external,
     )
     if not preflight["checks"]["placeholders"]["ok"]:

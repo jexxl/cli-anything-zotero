@@ -32,7 +32,6 @@ def add_doi(
     *,
     collection_key: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
     if_exists: str = "file",
     prefer_translator: bool = True,
     fetch_pdf: bool = False,
@@ -45,7 +44,6 @@ def add_doi(
         doi,
         collection_key=collection_key,
         tags=tags,
-        session=session,
         if_exists=if_exists,
         prefer_translator=prefer_translator,
         library_id=library_id,
@@ -86,7 +84,6 @@ def add_arxiv(
     *,
     collection_key: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
     if_exists: str = "file",
     fetch_pdf: bool = True,
     pdf_sources: str | None = None,
@@ -105,7 +102,6 @@ def add_arxiv(
         doi,
         collection_key=collection_key,
         tags=tags,
-        session=session,
         if_exists=if_exists,
         prefer_translator=True,
         library_id=library_id,
@@ -119,6 +115,7 @@ def add_arxiv(
             bibtex = req_data.decode("utf-8", errors="replace")
             if "@" not in bibtex:
                 raise RuntimeError("empty arXiv bibtex")
+            target = imports_mod._resolve_target(runtime, collection_key, library_id=library_id)
             session_id = imports_mod._session_id("add-arxiv")
             items = zotero_http.connector_import_text(
                 runtime.environment.port,
@@ -127,7 +124,6 @@ def add_arxiv(
                 content_type="text/x-bibtex",
                 timeout=120,
             )
-            target = imports_mod._resolve_target(runtime, collection_key, session=session)
             tags_n = imports_mod._normalize_tags(list(tags))
             zotero_http.connector_update_session(
                 runtime.environment.port,
@@ -193,7 +189,6 @@ def add_url(
     *,
     collection_key: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
     if_exists: str = "file",
     fetch_pdf: bool = False,
     pdf_sources: str | None = None,
@@ -214,7 +209,6 @@ def add_url(
                 text,
                 collection_key=collection_key,
                 tags=tags,
-                session=session,
                 if_exists=if_exists,
                 fetch_pdf=fetch_pdf,
                 pdf_sources=pdf_sources,
@@ -237,7 +231,6 @@ def add_url(
             doi,
             collection_key=collection_key,
             tags=tags,
-            session=session,
             if_exists=if_exists,
             fetch_pdf=fetch_pdf,
             pdf_sources=pdf_sources,
@@ -267,7 +260,6 @@ def add_url(
                     f"https://doi.org/{imports_mod.normalize_doi(dm.group(1))}",
                     collection_key=collection_key,
                     tags=tags,
-                    session=session,
                     if_exists=if_exists,
                     fetch_pdf=fetch_pdf,
                     pdf_sources=pdf_sources,
@@ -283,9 +275,9 @@ def add_url(
             "id": "cli-anything-url-1",
             "accessDate": "",
         }
+        target = imports_mod._resolve_target(runtime, collection_key, library_id=library_id)
         session_id = imports_mod._session_id("add-url")
         zotero_http.connector_save_items(runtime.environment.port, [item], session_id=session_id)
-        target = imports_mod._resolve_target(runtime, collection_key, session=session)
         tags_n = imports_mod._normalize_tags(list(tags))
         zotero_http.connector_update_session(
             runtime.environment.port,
@@ -322,14 +314,14 @@ def add_bibtex(
     *,
     collection_key: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
     imported = imports_mod.import_file(
         runtime,
         path,
         collection_ref=collection_key,
         tags=tags,
-        session=session,
+        library_id=library_id,
     )
     ok = imported.get("status") in {"success", "partial_success"}
     return result_payload(
@@ -350,7 +342,6 @@ def add_file(
     *,
     collection_key: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
     if_exists: str = "file",
     fetch_pdf: bool = False,
     library_id: int = 1,
@@ -373,7 +364,7 @@ def add_file(
                 source,
                 collection_ref=collection_key,
                 tags=tags,
-                session=session,
+                library_id=library_id,
             )
             return result_payload(
                 action="add_file",
@@ -389,7 +380,7 @@ def add_file(
             source,
             collection_ref=collection_key,
             tags=tags,
-            session=session,
+            library_id=library_id,
         )
         return result_payload(
             action="add_file",
@@ -412,7 +403,6 @@ def add_file(
                 doi,
                 collection_key=collection_key,
                 tags=tags,
-                session=session,
                 if_exists=if_exists,
                 library_id=library_id,
             )

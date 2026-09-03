@@ -226,10 +226,6 @@ class ZoteroFullE2E(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn('"connector_available": true', result.stdout)
 
-    def test_collection_use_selected(self):
-        result = self.run_cli(["--json", "collection", "use-selected"])
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("libraryID", result.stdout)
 
     @unittest.skipUnless(SAMPLE_COLLECTION is not None, "No Zotero collection found")
     def test_collection_detail_commands(self):
@@ -247,20 +243,11 @@ class ZoteroFullE2E(unittest.TestCase):
         self.assertEqual(collection_items.returncode, 0, msg=collection_items.stderr)
 
     @unittest.skipUnless(SAMPLE_TAG is not None, "No Zotero tag found")
-    def test_tag_and_session_commands(self):
+    def test_tag_items(self):
         tag_items = self.run_cli(["--json", "tag", "items", SAMPLE_TAG])
         self.assertEqual(tag_items.returncode, 0, msg=tag_items.stderr)
         self.assertIn("itemID", tag_items.stdout)
 
-        if SAMPLE_COLLECTION is not None:
-            session_collection = self.run_cli(["--json", "session", "use-collection", SAMPLE_COLLECTION["key"]])
-            self.assertEqual(session_collection.returncode, 0, msg=session_collection.stderr)
-            self.assertIn('"current_collection"', session_collection.stdout)
-
-        if SAMPLE_ITEM is not None:
-            session_item = self.run_cli(["--json", "session", "use-item", str(SAMPLE_ITEM["itemID"])])
-            self.assertEqual(session_item.returncode, 0, msg=session_item.stderr)
-            self.assertIn(f'"current_item": "{SAMPLE_ITEM["itemID"]}"', session_item.stdout)
 
     @unittest.skipUnless(SAMPLE_SEARCH is not None, "No Zotero saved search found")
     def test_search_detail_commands(self):

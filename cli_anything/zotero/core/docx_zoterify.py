@@ -32,7 +32,7 @@ def build_working_docx(
     path: str | Path,
     output: str | Path,
     *,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     overwrite: bool = False,
     bibliography: str = DEFAULT_BIBLIOGRAPHY,
 ) -> dict[str, Any]:
@@ -43,7 +43,7 @@ def build_working_docx(
     if output_path.exists() and not overwrite:
         raise FileExistsError(f"Output already exists: {output_path}")
 
-    validation = docx_tools.validate_placeholders(runtime, source_path, session=session)
+    validation = docx_tools.validate_placeholders(runtime, source_path, library_id=library_id)
     if not validation["ok"]:
         raise ValueError("DOCX placeholders are not ready for zoterify conversion.")
     if not validation["placeholder_count"]:
@@ -217,7 +217,7 @@ def zoterify_document(
     locale: str = DEFAULT_LOCALE,
     field_type: str = DEFAULT_FIELD_TYPE,
     bibliography: str = DEFAULT_BIBLIOGRAPHY,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     open_document: bool = True,
     overwrite: bool = False,
     debug_dir: str | Path | None = None,
@@ -236,7 +236,7 @@ def zoterify_document(
     if final_output_path.exists() and not overwrite:
         raise FileExistsError(f"Output already exists: {final_output_path}")
     conversion_output_path = _working_output_path(final_output_path) if open_document else final_output_path
-    working = build_working_docx(runtime, path, conversion_output_path, session=session, overwrite=True, bibliography=bibliography)
+    working = build_working_docx(runtime, path, conversion_output_path, library_id=library_id, overwrite=True, bibliography=bibliography)
     debug_path = Path(debug_dir).expanduser() if debug_dir is not None else None
     if debug_path is not None:
         _write_debug_json(debug_path / "01-placeholder-map.json", working)

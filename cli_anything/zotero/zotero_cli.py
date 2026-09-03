@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shlex
 import sys
 from dataclasses import dataclass
 from functools import wraps
@@ -11,14 +10,8 @@ from typing import Any
 import click
 
 from cli_anything.zotero import __version__
-from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_tools, docx_static, docx_zoterify, imports, jsbridge, metrics, notes, rendering, semantic, session as session_mod
+from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_tools, docx_static, docx_zoterify, imports, jsbridge, metrics, notes, rendering, semantic
 from cli_anything.zotero.utils import zotero_paths
-from cli_anything.zotero.utils.repl_skin import ReplSkin
-
-try:
-    from prompt_toolkit.output.win32 import NoConsoleScreenBufferError
-except Exception:  # pragma: no cover - platform-specific import guard
-    NoConsoleScreenBufferError = RuntimeError
 
 
 CONTEXT_SETTINGS = {"ignore_unknown_options": False}
@@ -48,6 +41,7 @@ def _propagate_json_flag(ctx: click.Context, args: list[str]) -> list[str]:
             profile_dir=cli_config.profile_dir,
             executable=cli_config.executable,
             json_output=True,
+            library=cli_config.library,
         )
     return args
 
@@ -87,6 +81,7 @@ class RootCliConfig:
     profile_dir: str | None = None
     executable: str | None = None
     json_output: bool = False
+    library: str | None = None
 
 
 def _stdout_encoding() -> str:
@@ -149,22 +144,10 @@ def _current_cli_config(ctx: click.Context | None) -> RootCliConfig:
         profile_dir=legacy.get("profile_dir"),
         executable=legacy.get("executable"),
         json_output=bool(root.obj.get("json_output")),
+        library=legacy.get("library"),
     )
     root.obj["cli_config"] = cli_config
     return cli_config
-
-
-def _repl_root_args(config: RootCliConfig) -> list[str]:
-    args: list[str] = []
-    if config.json_output:
-        args.append("--json")
-    if config.data_dir:
-        args.extend(["--data-dir", config.data_dir])
-    if config.profile_dir:
-        args.extend(["--profile-dir", config.profile_dir])
-    if config.executable:
-        args.extend(["--executable", config.executable])
-    return args
 
 
 def current_runtime(ctx: click.Context) -> discovery.RuntimeContext:
@@ -191,8 +174,17 @@ def current_bridge(ctx: click.Context) -> jsbridge.JSBridgeClient:
     return cached
 
 
-def current_session() -> dict[str, Any]:
-    return session_mod.load_session_state()
+def current_library_id(ctx: click.Context, *, default: bool = False) -> int | None:
+    root = ctx.find_root()
+    root.ensure_object(dict)
+    if "library_id" not in root.obj:
+        ref = _current_cli_config(ctx).library
+        root.obj["library_id"] = catalog.resolve_library_id(current_runtime(ctx), ref) if ref is not None else None
+    library_id = root.obj["library_id"]
+    if library_id is None and default:
+        library_id = root.obj.get("default_library_id") or catalog.default_library(current_runtime(ctx))
+        root.obj["default_library_id"] = library_id
+    return library_id
 
 
 def _maybe_audit(payload: Any) -> None:
@@ -345,16 +337,6 @@ def _print_collection_tree(nodes: list[dict[str, Any]], level: int = 0) -> None:
         _print_collection_tree(node.get("children", []), level + 1)
 
 
-def _normalize_session_library(runtime: discovery.RuntimeContext, library_ref: str) -> int:
-    try:
-        library_id = catalog.resolve_library_id(runtime, library_ref)
-    except RuntimeError as exc:
-        raise click.ClickException(str(exc)) from exc
-    if library_id is None:
-        raise click.ClickException("Library reference required")
-    return library_id
-
-
 def _import_exit_code(payload: dict[str, Any]) -> int:
     from cli_anything.zotero.core.results import exit_code_for
 
@@ -370,9 +352,10 @@ def _import_exit_code(payload: dict[str, Any]) -> int:
 @click.option("--data-dir", default=None, help="Explicit Zotero data directory.")
 @click.option("--profile-dir", default=None, help="Explicit Zotero profile directory.")
 @click.option("--executable", default=None, help="Explicit Zotero executable path.")
+@click.option("--library", default=None, help="Library ID (or L<ID>). Library-wide commands default to the personal library.")
 @click.version_option(__version__, prog_name="cli-anything-zotero")
 @click.pass_context
-def cli(ctx: click.Context, json_output: bool, data_dir: str | None, profile_dir: str | None, executable: str | None) -> int:
+def cli(ctx: click.Context, json_output: bool, data_dir: str | None, profile_dir: str | None, executable: str | None, library: str | None) -> int:
     """Agent-native Zotero CLI using live Zotero APIs."""
     ctx.ensure_object(dict)
     cli_config = RootCliConfig(
@@ -380,6 +363,7 @@ def cli(ctx: click.Context, json_output: bool, data_dir: str | None, profile_dir
         profile_dir=profile_dir,
         executable=executable,
         json_output=json_output,
+        library=library,
     )
     ctx.obj["json_output"] = json_output
     ctx.obj["cli_config"] = cli_config
@@ -387,9 +371,10 @@ def cli(ctx: click.Context, json_output: bool, data_dir: str | None, profile_dir
         "data_dir": data_dir,
         "profile_dir": profile_dir,
         "executable": executable,
+        "library": library,
     }
     if ctx.invoked_subcommand is None:
-        return run_repl(cli_config)
+        click.echo(ctx.get_help())
     return 0
 
 
@@ -735,7 +720,7 @@ _trash_option = click.option(
 @click.pass_context
 def collection_list(ctx: click.Context) -> int:
     """List Zotero collections."""
-    emit(ctx, catalog.list_collections(current_runtime(ctx), session=current_session()))
+    emit(ctx, catalog.list_collections(current_runtime(ctx), library_id=current_library_id(ctx)))
     return 0
 
 
@@ -745,7 +730,7 @@ def collection_list(ctx: click.Context) -> int:
 @click.pass_context
 def collection_find_command(ctx: click.Context, query: str, limit: int) -> int:
     """Find collections by name."""
-    emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, session=current_session()))
+    emit(ctx, catalog.find_collections(current_runtime(ctx), query, limit=limit, library_id=current_library_id(ctx)))
     return 0
 
 
@@ -753,7 +738,7 @@ def collection_find_command(ctx: click.Context, query: str, limit: int) -> int:
 @click.pass_context
 def collection_tree_command(ctx: click.Context) -> int:
     """Show collections as a hierarchy."""
-    tree = catalog.collection_tree(current_runtime(ctx), session=current_session())
+    tree = catalog.collection_tree(current_runtime(ctx), library_id=current_library_id(ctx))
     if root_json_output(ctx):
         emit(ctx, tree)
     else:
@@ -765,37 +750,20 @@ def collection_tree_command(ctx: click.Context) -> int:
 @click.argument("ref", required=False)
 @click.pass_context
 def collection_get(ctx: click.Context, ref: str | None) -> int:
-    """Get a collection by ID, key, or current session selection."""
-    emit(ctx, catalog.get_collection(current_runtime(ctx), ref, session=current_session()))
+    """Get a collection by ID, key, or current GUI selection."""
+    payload = (catalog.get_selected(current_runtime(ctx), "collection", library_id=current_library_id(ctx))
+               if ref is None else catalog.get_collection(current_runtime(ctx), ref, library_id=current_library_id(ctx)))
+    emit(ctx, payload)
     return 0
 
 
 @collection.command("items")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @_trash_option
 @click.pass_context
 def collection_items_command(ctx: click.Context, ref: str | None, trash: str) -> int:
     """List items in a collection."""
-    emit(ctx, catalog.collection_items(current_runtime(ctx), ref, session=current_session(), trash=trash))
-    return 0
-
-
-def _persist_selected_collection(selected: dict[str, Any]) -> dict[str, Any]:
-    state = current_session()
-    state["current_library"] = selected.get("libraryID")
-    state["current_collection"] = selected.get("id")
-    session_mod.save_session_state(state)
-    return state
-
-
-@collection.command("use-selected")
-@click.pass_context
-def collection_use_selected(ctx: click.Context) -> int:
-    """Store the collection currently selected in Zotero."""
-    selected = catalog.use_selected_collection(current_runtime(ctx))
-    _persist_selected_collection(selected)
-    session_mod.append_command_history("collection use-selected")
-    emit(ctx, selected)
+    emit(ctx, catalog.collection_items(current_runtime(ctx), ref, library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
@@ -811,7 +779,7 @@ def collection_create_command(
 ) -> int:
     """Create a Zotero collection."""
     result = current_bridge(ctx).create_collection(
-        name, parent_key=parent_ref, library_id=session_mod.session_library_id(current_session()),
+        name, parent_key=parent_ref, library_id=current_library_id(ctx, default=True),
     )
     return emit_js(ctx, result, action="collection_create")
 
@@ -838,6 +806,7 @@ def collection_find_pdfs_command(
         collection_key,
         timeout_per_item=timeout_per_item,
         limit=limit,
+        library_id=current_library_id(ctx, default=True),
     )
     return emit_js(ctx, result, require_data=True, action="collection_find_pdfs")
 
@@ -887,7 +856,7 @@ def collection_fetch_pdfs_command(
         current_bridge(ctx),
         collection_key,
         sources=source_list,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
         limit=limit,
         zotero_timeout=zotero_timeout,
         download_timeout=download_timeout,
@@ -905,7 +874,7 @@ def collection_fetch_pdfs_command(
 @click.pass_context
 def collection_stats_command(ctx: click.Context, collection_key: str) -> int:
     """Get statistics for a Zotero collection (via JS bridge)."""
-    result = current_bridge(ctx).collection_stats(collection_key)
+    result = current_bridge(ctx).collection_stats(collection_key, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result)
 
 
@@ -916,7 +885,7 @@ def collection_stats_command(ctx: click.Context, collection_key: str) -> int:
 @_audited_write("collection_remove_item")
 def collection_remove_item_command(ctx: click.Context, collection_key: str, item_key: str) -> int:
     """Remove an item from a collection (item is NOT deleted)."""
-    result = current_bridge(ctx).remove_from_collection(item_key, collection_key)
+    result = current_bridge(ctx).remove_from_collection(item_key, collection_key, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result, action="collection_remove_item")
 
 
@@ -928,7 +897,7 @@ def collection_remove_item_command(ctx: click.Context, collection_key: str, item
 @_audited_write("collection_trash")
 def collection_delete_command(ctx: click.Context, collection_key: str, delete_items: bool, confirm: bool) -> int:
     """Move a collection to trash. Requires --confirm."""
-    result = current_bridge(ctx).delete_collection(collection_key, delete_items=delete_items)
+    result = current_bridge(ctx).delete_collection(collection_key, delete_items=delete_items, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result, action="collection_trash")
 
 
@@ -940,7 +909,7 @@ def collection_delete_command(ctx: click.Context, collection_key: str, delete_it
 @_audited_write("collection_update")
 def collection_rename_command(ctx: click.Context, collection_key: str, name: str | None, parent_key: str | None) -> int:
     """Rename or move a collection (via JS bridge)."""
-    result = current_bridge(ctx).update_collection(collection_key, name=name, parent_key=parent_key)
+    result = current_bridge(ctx).update_collection(collection_key, name=name, parent_key=parent_key, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result, action="collection_update")
 
 
@@ -975,7 +944,7 @@ def item() -> None:
 @click.pass_context
 def item_list(ctx: click.Context, limit: int, trash: str) -> int:
     """List Zotero items."""
-    emit(ctx, catalog.list_items(current_runtime(ctx), session=current_session(), limit=limit, trash=trash))
+    emit(ctx, catalog.list_items(current_runtime(ctx), library_id=current_library_id(ctx), limit=limit, trash=trash))
     return 0
 
 
@@ -1013,7 +982,7 @@ def item_find_command(
             limit=limit,
             exact_title=exact_title,
             search_scope=search_scope,
-            session=current_session(),
+            library_id=current_library_id(ctx),
             trash=trash,
         ),
     )
@@ -1024,47 +993,49 @@ def item_find_command(
 @click.argument("ref", required=False)
 @click.pass_context
 def item_get(ctx: click.Context, ref: str | None) -> int:
-    """Get an item by ID, key, or current session selection."""
-    emit(ctx, catalog.get_item(current_runtime(ctx), ref, session=current_session()))
+    """Get an item by ID, key, or current GUI selection."""
+    payload = (catalog.get_selected(current_runtime(ctx), "item", library_id=current_library_id(ctx))
+               if ref is None else catalog.get_item(current_runtime(ctx), ref, library_id=current_library_id(ctx)))
+    emit(ctx, payload)
     return 0
 
 
 @item.command("children")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @_trash_option
 @click.pass_context
 def item_children_command(ctx: click.Context, ref: str | None, trash: str) -> int:
     """List an item's child notes and attachments."""
-    emit(ctx, catalog.item_children(current_runtime(ctx), ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.item_children(current_runtime(ctx), ref, library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
 @item.command("notes")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @_trash_option
 @click.pass_context
 def item_notes_command(ctx: click.Context, ref: str | None, trash: str) -> int:
     """List an item's child notes."""
-    emit(ctx, catalog.item_notes(current_runtime(ctx), ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.item_notes(current_runtime(ctx), ref, library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
 @item.command("attachments")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @_trash_option
 @click.pass_context
 def item_attachments_command(ctx: click.Context, ref: str | None, trash: str) -> int:
     """List an item's attachments."""
-    emit(ctx, catalog.item_attachments(current_runtime(ctx), ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.item_attachments(current_runtime(ctx), ref, library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
 @item.command("file")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @click.pass_context
 def item_file_command(ctx: click.Context, ref: str | None) -> int:
     """Resolve the local file path for an item or attachment."""
-    emit(ctx, catalog.item_file(current_runtime(ctx), ref, session=current_session()))
+    emit(ctx, catalog.item_file(current_runtime(ctx), ref, library_id=current_library_id(ctx)))
     return 0
 
 
@@ -1077,7 +1048,7 @@ def item_attach_command(ctx: click.Context, item_key: str, pdf_path: str) -> int
     """Attach a local PDF file to an existing Zotero item (via JS bridge)."""
     from cli_anything.zotero.core.results import exit_code_for, result_payload
 
-    transport = current_bridge(ctx).attach_pdf(item_key, pdf_path)
+    transport = current_bridge(ctx).attach_pdf(item_key, pdf_path, library_id=current_library_id(ctx, default=True))
     data = transport.get("data")
     ok = bool(transport.get("ok") and (not isinstance(data, str) or not data.startswith("ERROR")))
     payload = result_payload(
@@ -1103,7 +1074,7 @@ def item_find_pdf_command(ctx: click.Context, item_key: str, timeout: int) -> in
     """Trigger Zotero's 'Find Available PDF' for a single item (via JS bridge)."""
     from cli_anything.zotero.core.results import exit_code_for, result_payload
 
-    transport = current_bridge(ctx).find_pdf(item_key, timeout=timeout)
+    transport = current_bridge(ctx).find_pdf(item_key, timeout=timeout, library_id=current_library_id(ctx, default=True))
     data = transport.get("data")
     text = data if isinstance(data, str) else str(data)
     if transport.get("ok") and isinstance(text, str) and text.startswith("FOUND:"):
@@ -1172,7 +1143,7 @@ def item_fetch_pdf_command(
         current_bridge(ctx),
         item_key,
         sources=source_list,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
         zotero_timeout=zotero_timeout,
         download_timeout=download_timeout,
         force=force,
@@ -1189,7 +1160,7 @@ def item_fetch_pdf_command(
 @click.pass_context
 def item_search_annotations_command(ctx: click.Context, query: str, colors: tuple, limit: int, trash: str) -> int:
     """Search annotations across all items by keyword and/or color."""
-    result = current_bridge(ctx).search_annotations(query, colors=list(colors) if colors else None, limit=limit, trash=trash)
+    result = current_bridge(ctx).search_annotations(query, colors=list(colors) if colors else None, limit=limit, trash=trash, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result)
 
 
@@ -1222,7 +1193,7 @@ def item_similar_command(ctx: click.Context, item_key: str, top_k: int, min_scor
 def item_build_index_command(ctx: click.Context) -> int:
     """Build the semantic search vector index from your Zotero library."""
     runtime = current_runtime(ctx)
-    result = semantic.build_index(catalog.list_items(runtime, session=current_session()))
+    result = semantic.build_index(catalog.list_items(runtime, library_id=current_library_id(ctx)))
     return emit_js(ctx, result, action="item_build_index")
 
 
@@ -1246,7 +1217,7 @@ def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ..
         fields_dict[k.strip()] = v.strip()
     if not fields_dict and not item_type:
         raise click.ClickException("At least one --field key=value or --type is required.")
-    result = current_bridge(ctx).update_item_fields(item_key, fields_dict, item_type=item_type)
+    result = current_bridge(ctx).update_item_fields(item_key, fields_dict, item_type=item_type, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result, action="item_update")
 
 
@@ -1260,12 +1231,12 @@ def item_tag_command(ctx: click.Context, item_key: str, add_tags: tuple[str, ...
     """Add or remove tags on an existing Zotero item (via JS bridge)."""
     if not add_tags and not remove_tags:
         raise click.ClickException("At least one --add or --remove tag is required.")
-    result = current_bridge(ctx).manage_tags(item_key, list(add_tags), list(remove_tags))
+    result = current_bridge(ctx).manage_tags(item_key, list(add_tags), list(remove_tags), library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result, action="item_tag")
 
 
 @item.command("export")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @click.option(
     "--format",
     "fmt",
@@ -1276,39 +1247,39 @@ def item_tag_command(ctx: click.Context, item_key: str, add_tags: tuple[str, ...
 @click.pass_context
 def item_export(ctx: click.Context, ref: str | None, fmt: str) -> int:
     """Export one item in a supported bibliography format."""
-    payload = rendering.export_item(current_runtime(ctx), ref, fmt, session=current_session())
+    payload = rendering.export_item(current_runtime(ctx), ref, fmt, library_id=current_library_id(ctx))
     emit(ctx, payload if root_json_output(ctx) else payload["content"])
     return 0
 
 
 @item.command("citation")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @click.option("--style", default=None, help="CSL style ID or short style name.")
 @click.option("--locale", default=None, help="CSL locale, such as en-US.")
 @click.option("--linkwrap", is_flag=True, help="Wrap supported identifiers in links.")
 @click.pass_context
 def item_citation(ctx: click.Context, ref: str | None, style: str | None, locale: str | None, linkwrap: bool) -> int:
     """Render an in-text citation for one item."""
-    payload = rendering.citation_item(current_runtime(ctx), ref, style=style, locale=locale, linkwrap=linkwrap, session=current_session())
+    payload = rendering.citation_item(current_runtime(ctx), ref, style=style, locale=locale, linkwrap=linkwrap, library_id=current_library_id(ctx))
     emit(ctx, payload if root_json_output(ctx) else (payload.get("citation") or ""))
     return 0
 
 
 @item.command("bibliography")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @click.option("--style", default=None, help="CSL style ID or short style name.")
 @click.option("--locale", default=None, help="CSL locale, such as en-US.")
 @click.option("--linkwrap", is_flag=True, help="Wrap supported identifiers in links.")
 @click.pass_context
 def item_bibliography(ctx: click.Context, ref: str | None, style: str | None, locale: str | None, linkwrap: bool) -> int:
     """Render a bibliography entry for one item."""
-    payload = rendering.bibliography_item(current_runtime(ctx), ref, style=style, locale=locale, linkwrap=linkwrap, session=current_session())
+    payload = rendering.bibliography_item(current_runtime(ctx), ref, style=style, locale=locale, linkwrap=linkwrap, library_id=current_library_id(ctx))
     emit(ctx, payload if root_json_output(ctx) else (payload.get("bibliography") or ""))
     return 0
 
 
 @item.command("context")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @click.option("--include-notes", is_flag=True, help="Include child-note text.")
 @click.option("--include-bibtex", is_flag=True, help="Include a BibTeX export.")
 @click.option("--include-csljson", is_flag=True, help="Include a CSL-JSON export.")
@@ -1330,14 +1301,14 @@ def item_context_command(
         include_bibtex=include_bibtex,
         include_csljson=include_csljson,
         include_links=include_links,
-        session=current_session(),
+        library_id=current_library_id(ctx),
     )
     emit(ctx, payload if root_json_output(ctx) else payload["prompt_context"])
     return 0
 
 
 @item.command("analyze")
-@click.argument("ref", required=False)
+@click.argument("ref")
 @click.option("--question", required=True, help="Question to answer about the item.")
 @click.option("--model", required=True, help="OpenAI model name.")
 @click.option("--include-notes", is_flag=True, help="Include child-note text in the prompt.")
@@ -1362,7 +1333,7 @@ def item_analyze_command(
         include_notes=include_notes,
         include_bibtex=include_bibtex,
         include_csljson=include_csljson,
-        session=current_session(),
+        library_id=current_library_id(ctx),
     )
     emit(ctx, payload if root_json_output(ctx) else payload["answer"])
     return 0
@@ -1375,7 +1346,7 @@ def item_analyze_command(
 @_audited_write("item_add_to_collection")
 def item_add_to_collection_command(ctx: click.Context, item_ref: str, collection_ref: str) -> int:
     """Add an item to a collection without removing other memberships."""
-    return emit_js(ctx, current_bridge(ctx).add_to_collection(item_ref, collection_ref), action="item_add_to_collection")
+    return emit_js(ctx, current_bridge(ctx).add_to_collection(item_ref, collection_ref, library_id=current_library_id(ctx, default=True)), action="item_add_to_collection")
 
 
 @item.command("move-to-collection")
@@ -1400,7 +1371,7 @@ def item_move_to_collection_command(
             collection_ref,
             from_keys=list(from_refs),
             all_other_collections=all_other_collections,
-            library_id=session_mod.session_library_id(current_session()),
+            library_id=current_library_id(ctx, default=True),
         ),
         action="item_move_to_collection",
     )
@@ -1413,7 +1384,7 @@ def item_move_to_collection_command(
 @click.pass_context
 def item_search_fulltext_command(ctx: click.Context, query: str, limit: int, trash: str) -> int:
     """Search full-text content of PDFs in the Zotero library (via JS bridge)."""
-    result = current_bridge(ctx).search_fulltext(query, limit=limit, trash=trash)
+    result = current_bridge(ctx).search_fulltext(query, limit=limit, trash=trash, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result)
 
 
@@ -1423,7 +1394,7 @@ def item_search_fulltext_command(ctx: click.Context, query: str, limit: int, tra
 @click.pass_context
 def item_annotations_command(ctx: click.Context, item_key: str, trash: str) -> int:
     """View annotations and highlights for a Zotero item (via JS bridge)."""
-    result = current_bridge(ctx).get_annotations(item_key, trash=trash)
+    result = current_bridge(ctx).get_annotations(item_key, trash=trash, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result)
 
 
@@ -1438,7 +1409,7 @@ def item_metrics_command(ctx: click.Context, ref: str, is_pmid: bool) -> int:
     else:
         # Look up the item by key and extract PMID from the extra field
         try:
-            item_data = catalog.get_item(current_runtime(ctx), ref, session=current_session())
+            item_data = catalog.get_item(current_runtime(ctx), ref, library_id=current_library_id(ctx))
         except RuntimeError as exc:
             raise click.ClickException(str(exc)) from exc
         pmid = None
@@ -1469,7 +1440,7 @@ def item_metrics_command(ctx: click.Context, ref: str, is_pmid: bool) -> int:
 @_audited_write("item_trash")
 def item_trash_command(ctx: click.Context, item_key: str) -> int:
     """Move an item to Zotero's trash."""
-    return emit_js(ctx, current_bridge(ctx).trash_item(item_key), action="item_trash")
+    return emit_js(ctx, current_bridge(ctx).trash_item(item_key, library_id=current_library_id(ctx, default=True)), action="item_trash")
 
 
 @item.command("restore")
@@ -1478,7 +1449,7 @@ def item_trash_command(ctx: click.Context, item_key: str) -> int:
 @_audited_write("item_restore")
 def item_restore_command(ctx: click.Context, item_key: str) -> int:
     """Restore an item from Zotero's trash."""
-    return emit_js(ctx, current_bridge(ctx).restore_item(item_key), action="item_restore")
+    return emit_js(ctx, current_bridge(ctx).restore_item(item_key, library_id=current_library_id(ctx, default=True)), action="item_restore")
 
 
 @item.command("erase")
@@ -1488,7 +1459,7 @@ def item_restore_command(ctx: click.Context, item_key: str) -> int:
 @_audited_write("item_erase")
 def item_erase_command(ctx: click.Context, item_key: str, confirm: bool) -> int:
     """Permanently erase an item. Requires --confirm."""
-    return emit_js(ctx, current_bridge(ctx).erase_item(item_key), action="item_erase")
+    return emit_js(ctx, current_bridge(ctx).erase_item(item_key, library_id=current_library_id(ctx, default=True)), action="item_erase")
 
 
 @item.command("duplicates")
@@ -1508,7 +1479,7 @@ def item_duplicates_command(ctx: click.Context, by: str, limit: int) -> int:
     from cli_anything.zotero.core.results import exit_code_for
 
     if by == "zotero":
-        result = current_bridge(ctx).find_duplicates(limit=limit)
+        result = current_bridge(ctx).find_duplicates(limit=limit, library_id=current_library_id(ctx, default=True))
         data = result.get("data") if result.get("ok") else None
         if isinstance(data, dict) and "error" in data and data.get("count", 0) == 0:
             payload = {
@@ -1527,7 +1498,7 @@ def item_duplicates_command(ctx: click.Context, by: str, limit: int) -> int:
     payload = hygiene.find_duplicates(
         current_runtime(ctx),
         by=by,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
         limit=limit,
     )
     emit(ctx, payload)
@@ -1549,7 +1520,7 @@ def item_merge_command(ctx: click.Context, keep_key: str, merge_keys: tuple[str,
         current_bridge(ctx),
         keep_key,
         list(merge_keys),
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
         dry_run=dry_run,
     )
     emit(ctx, payload)
@@ -1577,7 +1548,7 @@ def trash_list_command(ctx: click.Context, object_type: str) -> int:
         ctx,
         current_bridge(ctx).list_trash(
             object_type=object_type,
-            library_id=session_mod.session_library_id(current_session()),
+            library_id=current_library_id(ctx, default=True),
         ),
     )
 
@@ -1594,7 +1565,7 @@ def trash_restore_command(ctx: click.Context, object_type: str, key: str) -> int
         current_bridge(ctx).restore_trash_object(
             object_type,
             key,
-            library_id=session_mod.session_library_id(current_session()),
+            library_id=current_library_id(ctx, default=True),
         ),
         action="trash_restore",
     )
@@ -1608,7 +1579,7 @@ def trash_empty_command(ctx: click.Context, confirm: bool) -> int:
     """Permanently erase every object in Zotero's trash."""
     return emit_js(
         ctx,
-        current_bridge(ctx).empty_trash(library_id=session_mod.session_library_id(current_session())),
+        current_bridge(ctx).empty_trash(library_id=current_library_id(ctx, default=True)),
         action="trash_empty",
     )
 
@@ -1622,7 +1593,7 @@ def search() -> None:
 @click.pass_context
 def search_list(ctx: click.Context) -> int:
     """List saved searches."""
-    emit(ctx, catalog.list_searches(current_runtime(ctx), session=current_session()))
+    emit(ctx, catalog.list_searches(current_runtime(ctx), library_id=current_library_id(ctx)))
     return 0
 
 
@@ -1631,7 +1602,7 @@ def search_list(ctx: click.Context) -> int:
 @click.pass_context
 def search_get(ctx: click.Context, ref: str) -> int:
     """Get a saved search by ID or key."""
-    emit(ctx, catalog.get_search(current_runtime(ctx), ref, session=current_session()))
+    emit(ctx, catalog.get_search(current_runtime(ctx), ref, library_id=current_library_id(ctx)))
     return 0
 
 
@@ -1641,7 +1612,7 @@ def search_get(ctx: click.Context, ref: str) -> int:
 @click.pass_context
 def search_items_command(ctx: click.Context, ref: str, trash: str) -> int:
     """List items matching a saved search."""
-    emit(ctx, catalog.search_items(current_runtime(ctx), ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.search_items(current_runtime(ctx), ref, library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
@@ -1655,7 +1626,7 @@ def tag() -> None:
 @click.pass_context
 def tag_list(ctx: click.Context, trash: str) -> int:
     """List tags and usage counts."""
-    emit(ctx, catalog.list_tags(current_runtime(ctx), session=current_session(), trash=trash))
+    emit(ctx, catalog.list_tags(current_runtime(ctx), library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
@@ -1665,7 +1636,7 @@ def tag_list(ctx: click.Context, trash: str) -> int:
 @click.pass_context
 def tag_items_command(ctx: click.Context, tag_ref: str, trash: str) -> int:
     """List items carrying a tag."""
-    emit(ctx, catalog.tag_items(current_runtime(ctx), tag_ref, session=current_session(), trash=trash))
+    emit(ctx, catalog.tag_items(current_runtime(ctx), tag_ref, library_id=current_library_id(ctx), trash=trash))
     return 0
 
 
@@ -1722,7 +1693,7 @@ def docx_inspect_placeholders(ctx: click.Context, path: str, sample_limit: int) 
 def docx_validate_placeholders(ctx: click.Context, path: str, sample_limit: int) -> int:
     """Validate DOCX Zotero placeholders against the local Zotero database."""
     try:
-        payload = docx_tools.validate_placeholders(current_runtime(ctx), path, sample_limit=sample_limit, session=current_session())
+        payload = docx_tools.validate_placeholders(current_runtime(ctx), path, sample_limit=sample_limit, library_id=current_library_id(ctx))
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
     emit(ctx, payload)
@@ -1741,7 +1712,7 @@ def docx_zoterify_preflight(ctx: click.Context, path: str, sample_limit: int, sk
             current_runtime(ctx),
             path,
             sample_limit=sample_limit,
-            session=current_session(),
+            library_id=current_library_id(ctx),
             check_external=not skip_external_checks,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
@@ -1786,7 +1757,7 @@ def docx_prepare_zotero_import(
             style=style,
             locale=locale,
             sample_limit=sample_limit,
-            session=current_session(),
+            library_id=current_library_id(ctx),
             check_external=not skip_external_checks,
             overwrite=force,
         )
@@ -1909,7 +1880,7 @@ def docx_render_citations_command(
             style=style,
             locale=locale,
             bibliography=bibliography,
-            session=current_session(),
+            library_id=current_library_id(ctx),
             overwrite=force,
         )
     except (FileNotFoundError, FileExistsError, ValueError, RuntimeError) as exc:
@@ -1967,7 +1938,7 @@ def docx_cite_command(
         style=style,
         locale=locale,
         bibliography=bibliography,
-        session=current_session(),
+        library_id=current_library_id(ctx),
         force=force,
         open_document=open_document,
         debug_dir=debug_dir,
@@ -2000,7 +1971,7 @@ def _run_docx_zoterify(
             locale=locale,
             field_type=field_type,
             bibliography=bibliography,
-            session=current_session(),
+            library_id=current_library_id(ctx),
             open_document=open_document,
             overwrite=force,
             debug_dir=debug_dir,
@@ -2036,15 +2007,15 @@ def export_bib_command(ctx: click.Context, items: str | None, collection_ref: st
         raise click.ClickException("Pass exactly one of --items or --collection.")
 
     runtime = current_runtime(ctx)
-    session = current_session()
+    library_id = current_library_id(ctx)
     if items:
         refs = _split_export_refs(items)
         source: dict[str, Any] = {"type": "items", "refs": refs}
     else:
-        collection = catalog.get_collection(runtime, collection_ref, session=session)
+        collection = catalog.get_collection(runtime, collection_ref, library_id=library_id)
         collection_items = [
             item
-            for item in catalog.collection_items(runtime, collection_ref, session=session)
+            for item in catalog.collection_items(runtime, collection_ref, library_id=library_id)
             if not item.get("isAttachment") and not item.get("isNote") and not item.get("isAnnotation")
         ]
         refs = [str(item["key"]) for item in collection_items]
@@ -2054,7 +2025,7 @@ def export_bib_command(ctx: click.Context, items: str | None, collection_ref: st
         raise click.ClickException("No exportable Zotero items found.")
 
     try:
-        exported = [rendering.export_item(runtime, ref, fmt, session=session) for ref in refs]
+        exported = [rendering.export_item(runtime, ref, fmt, library_id=library_id) for ref in refs]
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -2124,12 +2095,11 @@ def add_doi_command(
         doi,
         collection_key=collection_key,
         tags=list(tags),
-        session=current_session(),
         if_exists=if_exists,
         prefer_translator=prefer_translator,
         fetch_pdf=fetch_pdf,
         pdf_sources=pdf_sources,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
     )
     emit(ctx, payload)
     return exit_code_for(payload)
@@ -2169,11 +2139,10 @@ def add_arxiv_command(
         arxiv_id,
         collection_key=collection_key,
         tags=list(tags),
-        session=current_session(),
         if_exists=if_exists,
         fetch_pdf=fetch_pdf,
         pdf_sources=pdf_sources,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
     )
     emit(ctx, payload)
     return exit_code_for(payload)
@@ -2209,9 +2178,8 @@ def add_file_command(
         path,
         collection_key=collection_key,
         tags=list(tags),
-        session=current_session(),
         if_exists=if_exists,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
     )
     emit(ctx, payload)
     return exit_code_for(payload)
@@ -2238,7 +2206,7 @@ def add_bibtex_command(
         path,
         collection_key=collection_key,
         tags=list(tags),
-        session=current_session(),
+        library_id=current_library_id(ctx),
     )
     emit(ctx, payload)
     return exit_code_for(payload)
@@ -2278,11 +2246,10 @@ def add_url_command(
         url,
         collection_key=collection_key,
         tags=list(tags),
-        session=current_session(),
         if_exists=if_exists,
         fetch_pdf=fetch_pdf,
         pdf_sources=pdf_sources,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
     )
     emit(ctx, payload)
     return exit_code_for(payload)
@@ -2321,7 +2288,7 @@ def import_file_command(
         path,
         collection_ref=collection_ref,
         tags=list(tags),
-        session=current_session(),
+        library_id=current_library_id(ctx),
         attachments_manifest=attachments_manifest,
         attachment_delay_ms=attachment_delay_ms,
         attachment_timeout=attachment_timeout,
@@ -2354,7 +2321,7 @@ def import_json_command(
         path,
         collection_ref=collection_ref,
         tags=list(tags),
-        session=current_session(),
+        library_id=current_library_id(ctx),
         attachment_delay_ms=attachment_delay_ms,
         attachment_timeout=attachment_timeout,
     )
@@ -2413,12 +2380,11 @@ def import_doi_command(
         doi,
         collection_key=collection_key,
         tags=list(tags),
-        session=current_session(),
         dedupe=dedupe,
         if_exists=if_exists,
         prefer_translator=prefer_translator,
         connector_timeout=connector_timeout,
-        library_id=session_mod.session_library_id(current_session()),
+        library_id=current_library_id(ctx, default=True),
     )
     warn = doctor_mod.plugin_version_warning(current_runtime(ctx))
     if warn:
@@ -2435,7 +2401,7 @@ def import_doi_command(
 @_audited_write("import_pmid")
 def import_pmid_command(ctx: click.Context, pmid: str, collection_key: str | None, tags: tuple[str, ...]) -> int:
     """Import an item by PMID using Zotero's built-in translator (via JS bridge)."""
-    result = current_bridge(ctx).import_from_pmid(pmid, collection_key=collection_key, tags=list(tags) if tags else None)
+    result = current_bridge(ctx).import_from_pmid(pmid, collection_key=collection_key, tags=list(tags) if tags else None, library_id=current_library_id(ctx, default=True))
     return emit_js(ctx, result, require_data=True, action="import_pmid")
 
 
@@ -2449,7 +2415,7 @@ def note() -> None:
 @click.pass_context
 def note_get_command(ctx: click.Context, ref: str) -> int:
     """Get a Zotero note as text."""
-    payload = notes.get_note(current_runtime(ctx), ref, session=current_session())
+    payload = notes.get_note(current_runtime(ctx), ref, library_id=current_library_id(ctx))
     emit(ctx, payload if root_json_output(ctx) else (payload.get("noteText") or payload.get("noteContent") or ""))
     return 0
 
@@ -2484,353 +2450,10 @@ def note_add_command(
             text=text,
             file_path=file_path,
             fmt=fmt,
-            session=current_session(),
+            library_id=current_library_id(ctx),
         ),
     )
     return 0
-
-
-@cli.group()
-def session() -> None:
-    """Session and REPL context commands."""
-
-
-@session.command("status")
-@click.pass_context
-def session_status(ctx: click.Context) -> int:
-    """Show persisted library, collection, and item context."""
-    emit(ctx, session_mod.build_session_payload(current_session()))
-    return 0
-
-
-@session.command("use-library")
-@click.argument("library_ref")
-@click.pass_context
-def session_use_library(ctx: click.Context, library_ref: str) -> int:
-    """Set the current library context."""
-    state = current_session()
-    state["current_library"] = _normalize_session_library(current_runtime(ctx), library_ref)
-    session_mod.save_session_state(state)
-    session_mod.append_command_history(f"session use-library {library_ref}")
-    emit(ctx, session_mod.build_session_payload(state))
-    return 0
-
-
-@session.command("use-collection")
-@click.argument("collection_ref")
-@click.pass_context
-def session_use_collection(ctx: click.Context, collection_ref: str) -> int:
-    """Set the current collection context."""
-    state = current_session()
-    state["current_collection"] = collection_ref
-    session_mod.save_session_state(state)
-    session_mod.append_command_history(f"session use-collection {collection_ref}")
-    emit(ctx, session_mod.build_session_payload(state))
-    return 0
-
-
-@session.command("use-item")
-@click.argument("item_ref")
-@click.pass_context
-def session_use_item(ctx: click.Context, item_ref: str) -> int:
-    """Set the current item context."""
-    state = current_session()
-    state["current_item"] = item_ref
-    session_mod.save_session_state(state)
-    session_mod.append_command_history(f"session use-item {item_ref}")
-    emit(ctx, session_mod.build_session_payload(state))
-    return 0
-
-
-@session.command("use-selected")
-@click.pass_context
-def session_use_selected(ctx: click.Context) -> int:
-    """Use the collection currently selected in Zotero."""
-    selected = catalog.use_selected_collection(current_runtime(ctx))
-    state = _persist_selected_collection(selected)
-    session_mod.append_command_history("session use-selected")
-    emit(ctx, {"selected": selected, "session": session_mod.build_session_payload(state)})
-    return 0
-
-
-@session.command("clear-library")
-@click.pass_context
-def session_clear_library(ctx: click.Context) -> int:
-    """Clear the current library context."""
-    state = current_session()
-    state["current_library"] = None
-    session_mod.save_session_state(state)
-    session_mod.append_command_history("session clear-library")
-    emit(ctx, session_mod.build_session_payload(state))
-    return 0
-
-
-@session.command("clear-collection")
-@click.pass_context
-def session_clear_collection(ctx: click.Context) -> int:
-    """Clear the current collection context."""
-    state = current_session()
-    state["current_collection"] = None
-    session_mod.save_session_state(state)
-    session_mod.append_command_history("session clear-collection")
-    emit(ctx, session_mod.build_session_payload(state))
-    return 0
-
-
-@session.command("clear-item")
-@click.pass_context
-def session_clear_item(ctx: click.Context) -> int:
-    """Clear the current item context."""
-    state = current_session()
-    state["current_item"] = None
-    session_mod.save_session_state(state)
-    session_mod.append_command_history("session clear-item")
-    emit(ctx, session_mod.build_session_payload(state))
-    return 0
-
-
-@session.command("history")
-@click.option("--limit", default=10, show_default=True, type=int, help="Maximum number of recent commands.")
-@click.pass_context
-def session_history(ctx: click.Context, limit: int) -> int:
-    """Show recent REPL and session commands."""
-    emit(ctx, {"history": current_session().get("command_history", [])[-limit:]})
-    return 0
-
-
-def repl_help_text() -> str:
-    return """Interactive REPL for zotero-cli
-
-Builtins:
-  help                    Show this help
-  exit, quit              Leave the REPL
-  current-library         Show the current library reference
-  current-collection      Show the current collection reference
-  current-item            Show the current item reference
-  use-library <ref>       Persist current library
-  use-collection <ref>    Persist current collection
-  use-item <ref>          Persist current item
-  use-selected            Read and persist the collection selected in Zotero
-  clear-library           Clear current library
-  clear-collection        Clear current collection
-  clear-item              Clear current item
-  status                  Show current session status
-  history [limit]         Show recent command history
-  state-path              Show the session state file path
-"""
-
-
-def _repl_echo(config: RootCliConfig, data: Any = None, *, text: str | None = None) -> None:
-    if config.json_output:
-        click.echo(_json_text(data))
-        return
-    if text is not None:
-        click.echo(_safe_text_for_stdout(text))
-        return
-    if isinstance(data, str):
-        click.echo(_safe_text_for_stdout(data))
-        return
-    click.echo(_json_text(data))
-
-
-def _handle_repl_builtin(argv: list[str], skin: ReplSkin, config: RootCliConfig) -> tuple[bool, int]:
-    if not argv:
-        return True, 0
-    cmd = argv[0]
-    state = current_session()
-    if cmd in {"exit", "quit"}:
-        return True, 1
-    if cmd == "help":
-        click.echo(repl_help_text())
-        return True, 0
-    if cmd == "current-library":
-        _repl_echo(
-            config,
-            {"current_library": state.get("current_library")},
-            text=f"Current library: {state.get('current_library') or '<unset>'}",
-        )
-        return True, 0
-    if cmd == "current-collection":
-        _repl_echo(
-            config,
-            {"current_collection": state.get("current_collection")},
-            text=f"Current collection: {state.get('current_collection') or '<unset>'}",
-        )
-        return True, 0
-    if cmd == "current-item":
-        _repl_echo(
-            config,
-            {"current_item": state.get("current_item")},
-            text=f"Current item: {state.get('current_item') or '<unset>'}",
-        )
-        return True, 0
-    if cmd == "status":
-        _repl_echo(config, session_mod.build_session_payload(state))
-        return True, 0
-    if cmd == "history":
-        limit = 10
-        if len(argv) > 1:
-            try:
-                limit = max(1, int(argv[1]))
-            except ValueError:
-                skin.warning(f"history limit must be an integer: {argv[1]}")
-                return True, 0
-        _repl_echo(config, {"history": state.get("command_history", [])[-limit:]})
-        return True, 0
-    if cmd == "state-path":
-        _repl_echo(config, {"state_path": str(session_mod.session_state_path())}, text=str(session_mod.session_state_path()))
-        return True, 0
-    if cmd == "use-library" and len(argv) > 1:
-        library_ref = " ".join(argv[1:])
-        try:
-            state["current_library"] = _normalize_session_library(_build_runtime_from_config(config), library_ref)
-        except click.ClickException as exc:
-            skin.error(exc.format_message())
-            return True, 0
-        session_mod.save_session_state(state)
-        session_mod.append_command_history(f"use-library {library_ref}")
-        _repl_echo(
-            config,
-            session_mod.build_session_payload(state),
-            text=f"Current library: {state['current_library']}",
-        )
-        return True, 0
-    if cmd == "use-collection" and len(argv) > 1:
-        state["current_collection"] = " ".join(argv[1:])
-        session_mod.save_session_state(state)
-        session_mod.append_command_history(f"use-collection {' '.join(argv[1:])}")
-        _repl_echo(
-            config,
-            session_mod.build_session_payload(state),
-            text=f"Current collection: {state['current_collection']}",
-        )
-        return True, 0
-    if cmd == "use-item" and len(argv) > 1:
-        state["current_item"] = " ".join(argv[1:])
-        session_mod.save_session_state(state)
-        session_mod.append_command_history(f"use-item {' '.join(argv[1:])}")
-        _repl_echo(
-            config,
-            session_mod.build_session_payload(state),
-            text=f"Current item: {state['current_item']}",
-        )
-        return True, 0
-    if cmd == "clear-library":
-        state["current_library"] = None
-        session_mod.save_session_state(state)
-        _repl_echo(config, session_mod.build_session_payload(state), text="Current library cleared.")
-        return True, 0
-    if cmd == "clear-collection":
-        state["current_collection"] = None
-        session_mod.save_session_state(state)
-        _repl_echo(config, session_mod.build_session_payload(state), text="Current collection cleared.")
-        return True, 0
-    if cmd == "clear-item":
-        state["current_item"] = None
-        session_mod.save_session_state(state)
-        _repl_echo(config, session_mod.build_session_payload(state), text="Current item cleared.")
-        return True, 0
-    if cmd == "use-selected":
-        try:
-            runtime = _build_runtime_from_config(config)
-            selected = catalog.use_selected_collection(runtime)
-        except Exception as exc:
-            skin.error(str(exc))
-            return True, 0
-        persisted_state = _persist_selected_collection(selected)
-        session_mod.append_command_history("use-selected")
-        if config.json_output:
-            _repl_echo(config, {"selected": selected, "session": session_mod.build_session_payload(persisted_state)})
-        else:
-            _repl_echo(config, selected)
-        return True, 0
-    return False, 0
-
-
-def _supports_fancy_repl_output() -> bool:
-    is_tty = getattr(sys.stdout, "isatty", lambda: False)()
-    if not is_tty:
-        return False
-    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-    try:
-        "▸↑⊙﹞".encode(encoding)
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
-def _safe_print_banner(skin: ReplSkin) -> None:
-    if not _supports_fancy_repl_output():
-        click.echo("zotero-cli REPL")
-        click.echo(f"Skill: {skin.skill_path}")
-        click.echo("Type help for commands, quit to exit")
-        return
-    try:
-        skin.print_banner()
-    except UnicodeEncodeError:
-        click.echo("zotero-cli REPL")
-        click.echo(f"Skill: {skin.skill_path}")
-        click.echo("Type help for commands, quit to exit")
-
-
-def _safe_print_goodbye(skin: ReplSkin) -> None:
-    if not _supports_fancy_repl_output():
-        click.echo("Goodbye!")
-        return
-    try:
-        skin.print_goodbye()
-    except UnicodeEncodeError:
-        click.echo("Goodbye!")
-
-
-def run_repl(config: RootCliConfig | None = None) -> int:
-    config = config or RootCliConfig()
-    skin = ReplSkin("zotero", version=__version__)
-    prompt_session = None
-    try:
-        prompt_session = skin.create_prompt_session()
-    except NoConsoleScreenBufferError:
-        prompt_session = None
-    _safe_print_banner(skin)
-    while True:
-        try:
-            if prompt_session is None:
-                line = input("zotero> ").strip()
-            else:
-                line = skin.get_input(prompt_session).strip()
-        except EOFError:
-            click.echo()
-            _safe_print_goodbye(skin)
-            return 0
-        except KeyboardInterrupt:
-            click.echo()
-            continue
-        if not line:
-            continue
-        try:
-            argv = shlex.split(line)
-        except ValueError as exc:
-            skin.error(f"parse error: {exc}")
-            continue
-        handled, control = _handle_repl_builtin(argv, skin, config)
-        if handled:
-            if control == 1:
-                _safe_print_goodbye(skin)
-                return 0
-            continue
-        expanded = session_mod.expand_repl_aliases_with_state(argv, current_session())
-        result = dispatch(_repl_root_args(config) + expanded)
-        if result not in (0, None):
-            skin.warning(f"command exited with status {result}")
-        else:
-            session_mod.append_command_history(line)
-
-
-@cli.command("repl")
-@click.pass_context
-def repl_command(ctx: click.Context) -> int:
-    """Start the interactive REPL."""
-    return run_repl(_current_cli_config(ctx))
 
 
 def dispatch(argv: list[str] | None = None, prog_name: str | None = None) -> int:

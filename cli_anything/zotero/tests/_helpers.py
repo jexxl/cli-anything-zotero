@@ -315,7 +315,8 @@ def fake_zotero_http_server(
         if operation == "collections":
             ref = input_data.get("ref")
             if ref is not None:
-                return zotero_sqlite.resolve_collection(sqlite_file, ref, library_id=library_id, trash=trash)
+                row = zotero_sqlite.resolve_collection(sqlite_file, ref, library_id=library_id, trash=trash)
+                return row if row and row["libraryID"] == library_id else None
             rows = zotero_sqlite.fetch_collections(sqlite_file, library_id=library_id, trash=trash)
             query = str(input_data.get("query") or "").lower()
             if query:
@@ -323,7 +324,8 @@ def fake_zotero_http_server(
             return rows[: int(input_data.get("limit") or len(rows))]
         if operation == "items":
             if input_data.get("ref") is not None:
-                return zotero_sqlite.resolve_item(sqlite_file, input_data["ref"], library_id=library_id, trash=trash)
+                row = zotero_sqlite.resolve_item(sqlite_file, input_data["ref"], library_id=library_id, trash=trash)
+                return row if row and row["libraryID"] == library_id else None
             if input_data.get("parentRef") is not None:
                 parent = zotero_sqlite.resolve_item(sqlite_file, input_data["parentRef"], library_id=library_id, trash="include")
                 return zotero_sqlite.fetch_item_children(sqlite_file, parent["itemID"], trash=trash) if parent else []

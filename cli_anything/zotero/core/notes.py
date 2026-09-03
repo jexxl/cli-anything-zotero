@@ -16,17 +16,17 @@ def _require_connector(runtime: RuntimeContext) -> None:
         raise RuntimeError(f"Zotero connector is not available: {runtime.connector_message}")
 
 
-def get_note(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
+def get_note(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> dict[str, Any]:
     if ref is None:
         raise RuntimeError("Note reference required")
-    note = get_item(runtime, ref, session=session)
+    note = get_item(runtime, ref, library_id=library_id)
     if note["typeName"] != "note":
         raise RuntimeError(f"Item is not a note: {ref}")
     return note
 
 
-def get_item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return item_notes(runtime, ref, session=session, trash="include", detail=True)
+def get_item_notes(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> list[dict[str, Any]]:
+    return item_notes(runtime, ref, library_id=library_id, trash="include", detail=True)
 
 
 def _html_paragraphs(text: str) -> str:
@@ -113,12 +113,12 @@ def add_note(
     text: str | None = None,
     file_path: str | Path | None = None,
     fmt: str = "text",
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
     if (text is None and file_path is None) or (text is not None and file_path is not None):
         raise RuntimeError("Provide exactly one of `text` or `file_path`")
 
-    parent_item = get_item(runtime, item_ref, session=session)
+    parent_item = get_item(runtime, item_ref, library_id=library_id)
     if parent_item["typeName"] in {"note", "attachment", "annotation"}:
         raise RuntimeError("Child notes can only be attached to top-level bibliographic items")
 

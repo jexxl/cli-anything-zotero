@@ -4,6 +4,31 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 
 > Tip: Run `zotero-cli <command> --help` for detailed usage of any command.
 
+## Targets and library scope
+
+```bash
+zotero-cli --json item get                      # One item selected in Zotero
+zotero-cli --json collection get                # Collection selected in Zotero
+zotero-cli --library 2 --json item get ITEMKEY   # Explicit library and item
+zotero-cli --library L2 --json item list         # Library-wide query
+```
+
+Only `item get` and `collection get` accept an omitted object reference; they read
+GUI selection and fail when none is selected (or multiple items are selected).
+Other object commands require an explicit reference. Exact item/collection reads
+without `--library` search available libraries and reject ambiguous keys.
+Library-wide queries and bridge writes default to the personal library; specify
+`--library` before the command to select a group library. Semantic search and
+`item similar` query the configured vector index; `--library` scopes `item build-index`.
+Imports use an explicit collection, or the specified library/personal library root.
+They do not use GUI selection as an implicit destination.
+
+**Migration:** persistent CLI session, `session`, `repl`, `collection use-selected`,
+and REPL aliases have been removed. Existing `session.json` files are ignored.
+Use shell variables for repeated references. Python APIs accept `library_id=` in
+place of the former `session=` dictionary. Zotero Connector import sessions and
+word-processor integration sessions are unchanged. Running `zotero-cli` alone shows help.
+
 ---
 
 ## app -- Application Status
@@ -29,7 +54,7 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 |---------|-------------|---------|
 | `item find <query> [--scope titleCreatorYear\|fields\|everything]` | Zotero quick search (`fields` by default, including notes; `everything` adds full content) | JS Bridge |
 | `item list [--limit N]` | List recent items | JS Bridge |
-| `item get <ref>` | Full item details | JS Bridge |
+| `item get [ref]` | Full details for an explicit item or one GUI-selected item | JS Bridge |
 | `item children <ref>` | Child items (attachments, notes) | JS Bridge |
 | `item attachments <ref>` | List attachments | JS Bridge |
 | `item notes <ref>` | List notes | JS Bridge |
@@ -72,7 +97,7 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | `collection list` | List all collections | JS Bridge |
 | `collection find <query>` | Search collections by name | JS Bridge |
 | `collection tree` | Display collection hierarchy | JS Bridge |
-| `collection get <ref>` | Collection details | JS Bridge |
+| `collection get [ref]` | Details for an explicit collection or GUI-selected collection | JS Bridge |
 | `collection items <ref>` | List items in collection (includes `DOI`, `hasPdf`, `date`) | JS Bridge |
 | `collection create <name>` | Create new collection | JS Bridge |
 | `collection stats <key>` | Statistics (item count, PDF coverage, year/journal distribution) | JS Bridge |
@@ -81,7 +106,6 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | `collection remove-item <col_key> <item_key>` | Remove item from collection (keeps item) | JS Bridge |
 | `collection rename <key> --name/--parent` | Rename or move collection | JS Bridge |
 | `collection delete <key> --confirm` | Move collection to Trash | JS Bridge |
-| `collection use-selected` | Use currently selected collection in Zotero GUI | Connector |
 
 ## trash -- Trash Management
 
@@ -136,10 +160,6 @@ Complete command reference for `zotero-cli`. For installation and quick start, s
 | `search list` | List saved searches |
 | `search items <ref>` | Run a saved search |
 | `style list` | List installed CSL citation styles |
-| `session status` | Show current session context |
-| `session use-collection <ref>` | Set session collection |
-| `session use-library <ref>` | Set session library |
-| `repl` | Interactive REPL mode |
 
 ## Configuration
 

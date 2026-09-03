@@ -6,7 +6,6 @@ from typing import Any
 
 from cli_anything.zotero.core import jsbridge
 from cli_anything.zotero.core.discovery import RuntimeContext
-from cli_anything.zotero.utils import zotero_http
 
 SEARCH_SCOPES = ("titleCreatorYear", "fields", "everything")
 TRASH_MODES = ("exclude", "include", "only")
@@ -46,9 +45,8 @@ def resolve_library_id(runtime: RuntimeContext, library_ref: str | int | None) -
     return int(library["libraryID"])
 
 
-def _default_library(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> int:
-    session = session or {}
-    current_library_id = resolve_library_id(runtime, session.get("current_library"))
+def default_library(runtime: RuntimeContext, library_id: int | None = None) -> int:
+    current_library_id = resolve_library_id(runtime, library_id)
     if current_library_id is not None:
         return current_library_id
     user = next((row for row in list_libraries(runtime) if row.get("type") == "user"), None)
@@ -75,16 +73,16 @@ def list_libraries(runtime: RuntimeContext) -> list[dict[str, Any]]:
     return _live(runtime, "libraries") or []
 
 
-def list_collections(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return _live(runtime, "collections", libraryID=_default_library(runtime, session)) or []
+def list_collections(runtime: RuntimeContext, library_id: int | None = None) -> list[dict[str, Any]]:
+    return _live(runtime, "collections", libraryID=default_library(runtime, library_id)) or []
 
 
-def find_collections(runtime: RuntimeContext, query: str, *, limit: int = 20, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return _live(runtime, "collections", libraryID=_default_library(runtime, session), query=query, limit=limit) or []
+def find_collections(runtime: RuntimeContext, query: str, *, limit: int = 20, library_id: int | None = None) -> list[dict[str, Any]]:
+    return _live(runtime, "collections", libraryID=default_library(runtime, library_id), query=query, limit=limit) or []
 
 
-def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    collections = list_collections(runtime, session=session)
+def collection_tree(runtime: RuntimeContext, library_id: int | None = None) -> list[dict[str, Any]]:
+    collections = list_collections(runtime, library_id=library_id)
     children: dict[int | None, list[dict[str, Any]]] = {}
     for collection in collections:
         children.setdefault(collection.get("parentCollectionID"), []).append(collection)
@@ -95,36 +93,46 @@ def collection_tree(runtime: RuntimeContext, session: dict[str, Any] | None = No
     return build(None)
 
 
-def get_collection(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
-    session = session or {}
-    resolved = ref if ref is not None else session.get("current_collection")
-    if resolved is None:
-        raise RuntimeError("Collection reference required or set it in session first")
-    library_id = resolve_library_id(runtime, session.get("current_library"))
+def get_collection(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> dict[str, Any]:
+    if ref is None:
+        raise RuntimeError("Collection reference required")
+    library_id = resolve_library_id(runtime, library_id)
     library_ids = [library_id] if library_id is not None else [int(row["libraryID"]) for row in list_libraries(runtime)]
-    collection = next(
-        (found for candidate in library_ids if (found := _live(runtime, "collections", libraryID=candidate, ref=resolved))),
-        None,
-    )
-    if not collection:
-        raise RuntimeError(f"Collection not found: {resolved}")
-    return collection
+    matches = [
+        found for candidate in library_ids
+        if (found := _live(runtime, "collections", libraryID=candidate, ref=ref))
+    ]
+    if not matches:
+        raise RuntimeError(f"Collection not found: {ref}")
+    if len(matches) > 1:
+        raise RuntimeError(f"Collection reference is ambiguous across libraries: {ref}. Specify --library.")
+    return matches[0]
 
 
-def collection_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    collection = get_collection(runtime, ref, session=session)
+def collection_items(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    collection = get_collection(runtime, ref, library_id=library_id)
     items = _live(runtime, "items", libraryID=int(collection["libraryID"]), collectionRef=collection["key"], trash=trash) or []
     return _item_summaries(items)
 
 
-def use_selected_collection(runtime: RuntimeContext) -> dict[str, Any]:
-    if not runtime.connector_available:
-        raise RuntimeError(f"Zotero connector is not available: {runtime.connector_message}")
-    return zotero_http.get_selected_collection(runtime.environment.port)
+def get_selected(runtime: RuntimeContext, kind: str, library_id: int | None = None) -> dict[str, Any]:
+    """Read a single GUI selection, then resolve it by its own library and key."""
+    if kind not in {"item", "collection"}:
+        raise ValueError(f"Unsupported selection: {kind}")
+    selected = _live(runtime, "selection", kind=kind)
+    if not selected:
+        raise RuntimeError(f"No {kind} selected in Zotero. Select one or provide an ID/key.")
+    if len(selected) != 1:
+        raise RuntimeError(f"Multiple {kind}s selected in Zotero. Select exactly one or provide an ID/key.")
+    selected = selected[0]
+    if library_id is not None and resolve_library_id(runtime, library_id) != int(selected["libraryID"]):
+        raise RuntimeError("GUI selection is outside the specified library.")
+    getter = get_item if kind == "item" else get_collection
+    return getter(runtime, selected["key"], library_id=int(selected["libraryID"]))
 
 
-def list_items(runtime: RuntimeContext, session: dict[str, Any] | None = None, limit: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    items = _live(runtime, "items", libraryID=_default_library(runtime, session), limit=limit, trash=trash) or []
+def list_items(runtime: RuntimeContext, library_id: int | None = None, limit: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    items = _live(runtime, "items", libraryID=default_library(runtime, library_id), limit=limit, trash=trash) or []
     return _item_summaries(items)
 
 
@@ -136,7 +144,7 @@ def find_items(
     limit: int = 20,
     exact_title: bool = False,
     search_scope: str = "fields",
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     trash: str = "exclude",
 ) -> list[dict[str, Any]]:
     if search_scope not in SEARCH_SCOPES:
@@ -144,8 +152,8 @@ def find_items(
 
     collection = None
     if collection_ref:
-        collection = get_collection(runtime, collection_ref, session=session)
-    library_id = int(collection["libraryID"]) if collection else _default_library(runtime, session)
+        collection = get_collection(runtime, collection_ref, library_id=library_id)
+    library_id = int(collection["libraryID"]) if collection else default_library(runtime, library_id)
 
     items = _live(
         runtime,
@@ -161,45 +169,45 @@ def find_items(
     return _item_summaries(items)
 
 
-def get_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
-    session = session or {}
-    resolved = ref if ref is not None else session.get("current_item")
-    if resolved is None:
-        raise RuntimeError("Item reference required or set it in session first")
-    library_id = resolve_library_id(runtime, session.get("current_library"))
+def get_item(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> dict[str, Any]:
+    if ref is None:
+        raise RuntimeError("Item reference required")
+    library_id = resolve_library_id(runtime, library_id)
     library_ids = [library_id] if library_id is not None else [int(row["libraryID"]) for row in list_libraries(runtime)]
-    item = next(
-        (found for candidate in library_ids if (found := _live(runtime, "items", libraryID=candidate, ref=resolved, trash="include"))),
-        None,
-    )
-    if not item:
-        raise RuntimeError(f"Item not found: {resolved}")
-    return item
+    matches = [
+        found for candidate in library_ids
+        if (found := _live(runtime, "items", libraryID=candidate, ref=ref, trash="include"))
+    ]
+    if not matches:
+        raise RuntimeError(f"Item not found: {ref}")
+    if len(matches) > 1:
+        raise RuntimeError(f"Item reference is ambiguous across libraries: {ref}. Specify --library.")
+    return matches[0]
 
 
-def item_children(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session)
+def item_children(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
+    item = get_item(runtime, ref, library_id=library_id)
     children = _live(runtime, "items", libraryID=int(item["libraryID"]), parentRef=item["key"], trash=trash) or []
     return children if detail else _item_summaries(children)
 
 
-def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session)
-    notes = [row for row in item_children(runtime, item["key"], session=session, trash=trash, detail=True) if row.get("isNote")]
+def item_notes(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
+    item = get_item(runtime, ref, library_id=library_id)
+    notes = [row for row in item_children(runtime, item["key"], library_id=int(item["libraryID"]), trash=trash, detail=True) if row.get("isNote")]
     return notes if detail else _item_summaries(notes)
 
 
-def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
-    item = get_item(runtime, ref, session=session)
-    attachments = [row for row in item_children(runtime, item["key"], session=session, trash=trash, detail=True) if row.get("isAttachment")]
+def item_attachments(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None, *, trash: str = "exclude", detail: bool = False) -> list[dict[str, Any]]:
+    item = get_item(runtime, ref, library_id=library_id)
+    attachments = [row for row in item_children(runtime, item["key"], library_id=int(item["libraryID"]), trash=trash, detail=True) if row.get("isAttachment")]
     return attachments if detail else _item_summaries(attachments)
 
 
-def item_file(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
-    item = get_item(runtime, ref, session=session)
+def item_file(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> dict[str, Any]:
+    item = get_item(runtime, ref, library_id=library_id)
     target = item
     if item["typeName"] != "attachment":
-        attachments = item_attachments(runtime, item["key"], session=session, trash="include", detail=True)
+        attachments = item_attachments(runtime, item["key"], library_id=int(item["libraryID"]), trash="include", detail=True)
         if not attachments:
             raise RuntimeError(f"No attachment file found for item: {item['key']}")
         target = attachments[0]
@@ -215,33 +223,32 @@ def item_file(runtime: RuntimeContext, ref: str | int | None, session: dict[str,
     }
 
 
-def list_searches(runtime: RuntimeContext, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    return _live(runtime, "searches", libraryID=_default_library(runtime, session)) or []
+def list_searches(runtime: RuntimeContext, library_id: int | None = None) -> list[dict[str, Any]]:
+    return _live(runtime, "searches", libraryID=default_library(runtime, library_id)) or []
 
 
-def get_search(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
+def get_search(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> dict[str, Any]:
     if ref is None:
         raise RuntimeError("Search reference required")
-    session = session or {}
-    library_id = resolve_library_id(runtime, session.get("current_library")) or _default_library(runtime, session)
+    library_id = default_library(runtime, library_id)
     search = _live(runtime, "searches", libraryID=library_id, ref=ref)
     if not search:
         raise RuntimeError(f"Saved search not found: {ref}")
     return search
 
 
-def search_items(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    search = get_search(runtime, ref, session=session)
+def search_items(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    search = get_search(runtime, ref, library_id=library_id)
     items = _live(runtime, "search_items", libraryID=int(search["libraryID"]), ref=search["key"], trash=trash) or []
     return _item_summaries(items)
 
 
-def list_tags(runtime: RuntimeContext, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    return _live(runtime, "tags", libraryID=_default_library(runtime, session), trash=trash) or []
+def list_tags(runtime: RuntimeContext, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    return _live(runtime, "tags", libraryID=default_library(runtime, library_id), trash=trash) or []
 
 
-def tag_items(runtime: RuntimeContext, tag_ref: str | int, session: dict[str, Any] | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    items = _live(runtime, "items", libraryID=_default_library(runtime, session), tag=tag_ref, trash=trash) or []
+def tag_items(runtime: RuntimeContext, tag_ref: str | int, library_id: int | None = None, *, trash: str = "exclude") -> list[dict[str, Any]]:
+    items = _live(runtime, "items", libraryID=default_library(runtime, library_id), tag=tag_ref, trash=trash) or []
     return _item_summaries(items)
 
 

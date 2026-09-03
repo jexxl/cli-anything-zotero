@@ -16,9 +16,9 @@ from unittest import mock
 import click
 from click.testing import CliRunner
 
+from cli_anything.zotero.core import catalog, imports, jsbridge
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
-from cli_anything.zotero.core import session as session_mod
-from cli_anything.zotero.zotero_cli import RootCliConfig, _handle_repl_builtin, cli, dispatch, emit_js, repl_help_text, run_repl
+from cli_anything.zotero.zotero_cli import cli, dispatch, emit_js
 from cli_anything.zotero.tests.test_core import write_docx_with_document_xml
 
 
@@ -90,7 +90,81 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn("item", result.stdout)
         self.assertIn("import", result.stdout)
         self.assertIn("note", result.stdout)
-        self.assertIn("session", result.stdout)
+        self.assertNotIn("session", cli.commands)
+        self.assertNotIn("repl", cli.commands)
+        self.assertIn("--library", result.stdout)
+
+    def test_stateless_selection_and_explicit_library(self):
+        state_dir = Path(self.tmpdir.name) / "state"
+        state_dir.mkdir()
+        state_path = state_dir / "session.json"
+        old_state = '{"current_library":999,"current_item":"OLDITEM","current_collection":"OLDCOLL"}'
+        state_path.write_text(old_state, encoding="utf-8")
+        selected = []
+        real_read = jsbridge.JSBridgeClient.catalog_read
+
+        def read(bridge, operation, **params):
+            if operation == "selection":
+                return {"ok": True, "data": selected}
+            return real_read(bridge, operation, **params)
+
+        runner = CliRunner()
+        env = {
+            "ZOTERO_PROFILE_DIR": str(self.env_paths["profile_dir"]),
+            "ZOTERO_DATA_DIR": str(self.env_paths["data_dir"]),
+            "ZOTERO_EXECUTABLE": str(self.env_paths["executable"]),
+            "CLI_ANYTHING_ZOTERO_STATE_DIR": str(state_dir),
+        }
+        with mock.patch.object(jsbridge.JSBridgeClient, "catalog_read", read):
+            for kind, key in (("item", "GROUPKEY"), ("collection", "GCOLLAAA")):
+                selected[:] = [{"key": key, "libraryID": 2}]
+                result = runner.invoke(cli, ["--json", kind, "get"], env=env)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(json.loads(result.output)["key"], key)
+                self.assertEqual(json.loads(result.output)["libraryID"], 2)
+
+                result = runner.invoke(cli, ["--library", "1", "--json", kind, "get"], env=env)
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("outside the specified library", str(result.exception))
+
+                for selection, message in (([], "No "), ([selected[0], selected[0]], "Multiple ")):
+                    selected[:] = selection
+                    result = runner.invoke(cli, ["--json", kind, "get"], env=env)
+                    self.assertNotEqual(result.exit_code, 0)
+                    self.assertIn(message, str(result.exception))
+
+            # Explicit keys ignore both GUI selection and the old session file.
+            result = runner.invoke(cli, ["--json", "item", "get", "REG12345"], env=env)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(json.loads(result.output)["key"], "REG12345")
+            result = runner.invoke(cli, ["--library", "L2", "item", "list", "--json"], env=env)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertTrue(all(item["libraryID"] == 2 for item in json.loads(result.output)))
+            result = runner.invoke(cli, ["--json", "item", "list"], env=env)
+            self.assertTrue(all(item["libraryID"] == 1 for item in json.loads(result.output)))
+            result = runner.invoke(cli, ["--library", "999", "item", "list"], env=env)
+            self.assertNotEqual(result.exit_code, 0)
+            for args in (["item", "notes"], ["collection", "items"], ["note", "add"], ["item", "trash"]):
+                self.assertNotEqual(runner.invoke(cli, args, env=env).exit_code, 0)
+            self.assertIn("Commands:", runner.invoke(cli, [], env=env).output)
+            self.assertEqual(state_path.read_text(encoding="utf-8"), old_state)
+
+        for kind in ("item", "collection"):
+            getter = catalog.get_item if kind == "item" else catalog.get_collection
+            with mock.patch.object(catalog, "list_libraries", return_value=[{"libraryID": 1}, {"libraryID": 2}]), mock.patch.object(catalog, "_live", return_value={"key": "SAMEKEY"}):
+                with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+                    getter(mock.Mock(), "SAMEKEY")
+                self.assertEqual(getter(mock.Mock(), "SAMEKEY", library_id=2)["key"], "SAMEKEY")
+
+    def test_explicit_library_reaches_writes_and_import_target(self):
+        with mock.patch.object(jsbridge.JSBridgeClient, "trash_item", return_value={"ok": True, "data": "OK"}) as trash:
+            result = self.run_cli(["--library", "L2", "--json", "item", "trash", "GROUPKEY"])
+            self.assertEqual(result.returncode, 0, result.stdout)
+            trash.assert_called_once_with("GROUPKEY", library_id=2)
+        runtime = mock.Mock(connector_available=True)
+        with mock.patch.object(catalog, "list_libraries", return_value=[{"libraryID": 1, "type": "user"}, {"libraryID": 2, "type": "group"}]):
+            self.assertEqual(imports._resolve_target(runtime, None)["treeViewID"], "L1")
+            self.assertEqual(imports._resolve_target(runtime, None, library_id=2)["treeViewID"], "L2")
 
     def test_all_cli_commands_and_options_have_help(self):
         pending: list[tuple[str, click.Command]] = [("zotero-cli", cli)]
@@ -168,14 +242,6 @@ class CliEntrypointTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             resolve_cli()
 
-    def test_repl_help_text_mentions_builtins(self):
-        self.assertIn("use-selected", repl_help_text())
-        self.assertIn("current-item", repl_help_text())
-
-    def test_default_entrypoint_starts_repl(self):
-        result = self.run_cli([], input_text="exit\n")
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("zotero-cli", result.stdout)
 
     def test_docx_inspect_citations_reports_field_systems(self):
         docx_path = Path(self.tmpdir.name) / "citations.docx"
@@ -366,110 +432,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(payload["item_count"], 1)
         self.assertIn("@article{groupkey}", output_path.read_text(encoding="utf-8"))
 
-    def test_repl_builtin_use_library_uses_root_runtime_config(self):
-        config = RootCliConfig(
-            data_dir="D:/zotero-data",
-            profile_dir="D:/zotero-profile",
-            executable="D:/Program Files/Zotero/zotero.exe",
-            json_output=True,
-        )
-        skin = mock.Mock()
-        state = {"current_library": None, "current_collection": None, "current_item": None, "command_history": []}
-
-        with mock.patch("cli_anything.zotero.zotero_cli.current_session", return_value=state):
-            with mock.patch("cli_anything.zotero.zotero_cli.session_mod.save_session_state"):
-                with mock.patch("cli_anything.zotero.zotero_cli.session_mod.append_command_history"):
-                    with mock.patch("cli_anything.zotero.zotero_cli.discovery.build_runtime_context", return_value=object()) as build_runtime:
-                        with mock.patch("cli_anything.zotero.zotero_cli._normalize_session_library", return_value=2):
-                            with mock.patch("click.echo") as echo:
-                                handled, control = _handle_repl_builtin(["use-library", "L2"], skin, config)
-
-        self.assertTrue(handled)
-        self.assertEqual(control, 0)
-        build_runtime.assert_called_once_with(
-            data_dir="D:/zotero-data",
-            profile_dir="D:/zotero-profile",
-            executable="D:/Program Files/Zotero/zotero.exe",
-        )
-        emitted = json.loads(echo.call_args.args[0])
-        self.assertEqual(emitted["current_library"], 2)
-
-    def test_repl_builtin_use_selected_uses_root_runtime_config(self):
-        config = RootCliConfig(
-            data_dir="D:/zotero-data",
-            profile_dir="D:/zotero-profile",
-            executable="D:/Program Files/Zotero/zotero.exe",
-            json_output=False,
-        )
-        runtime = object()
-        selected = {"collectionID": 1, "collectionName": "Selected"}
-        state = {"current_library": 1, "current_collection": "COLLAAAA", "current_item": None, "command_history": []}
-
-        with mock.patch("cli_anything.zotero.zotero_cli.current_session", return_value=state):
-            with mock.patch("cli_anything.zotero.zotero_cli.discovery.build_runtime_context", return_value=runtime) as build_runtime:
-                with mock.patch("cli_anything.zotero.zotero_cli.catalog.use_selected_collection", return_value=selected) as use_selected:
-                    with mock.patch("cli_anything.zotero.zotero_cli._persist_selected_collection", return_value=state):
-                        with mock.patch("cli_anything.zotero.zotero_cli.session_mod.append_command_history"):
-                            with mock.patch("click.echo"):
-                                handled, control = _handle_repl_builtin(["use-selected"], mock.Mock(), config)
-
-        self.assertTrue(handled)
-        self.assertEqual(control, 0)
-        build_runtime.assert_called_once_with(
-            data_dir="D:/zotero-data",
-            profile_dir="D:/zotero-profile",
-            executable="D:/Program Files/Zotero/zotero.exe",
-        )
-        use_selected.assert_called_once_with(runtime)
-
-    def test_json_repl_builtin_status_emits_structured_json(self):
-        config = RootCliConfig(json_output=True)
-        state = {"current_library": 1, "current_collection": "COLLAAAA", "current_item": "REG12345", "command_history": []}
-        with mock.patch("cli_anything.zotero.zotero_cli.current_session", return_value=state):
-            with mock.patch("click.echo") as echo:
-                handled, control = _handle_repl_builtin(["status"], mock.Mock(), config)
-
-        self.assertTrue(handled)
-        self.assertEqual(control, 0)
-        payload = json.loads(echo.call_args.args[0])
-        self.assertEqual(payload["current_library"], 1)
-        self.assertEqual(payload["current_item"], "REG12345")
-
-    def test_run_repl_dispatches_commands_with_root_flags(self):
-        config = RootCliConfig(
-            data_dir="D:/zotero-data",
-            profile_dir="D:/zotero-profile",
-            executable="D:/Program Files/Zotero/zotero.exe",
-            json_output=True,
-        )
-        with mock.patch("cli_anything.zotero.zotero_cli.ReplSkin.create_prompt_session", return_value=None):
-            with mock.patch("cli_anything.zotero.zotero_cli._safe_print_banner"), mock.patch(
-                "cli_anything.zotero.zotero_cli._safe_print_goodbye"
-            ):
-                with mock.patch("builtins.input", side_effect=["item get REG12345", "exit"]):
-                    with mock.patch("cli_anything.zotero.zotero_cli.current_session", return_value=session_mod.default_session_state()):
-                        with mock.patch(
-                            "cli_anything.zotero.zotero_cli.session_mod.expand_repl_aliases_with_state",
-                            return_value=["item", "get", "REG12345"],
-                        ):
-                            with mock.patch("cli_anything.zotero.zotero_cli.dispatch", return_value=0) as dispatch_mock:
-                                result = run_repl(config)
-
-        self.assertEqual(result, 0)
-        dispatch_mock.assert_called_once_with(
-            [
-                "--json",
-                "--data-dir",
-                "D:/zotero-data",
-                "--profile-dir",
-                "D:/zotero-profile",
-                "--executable",
-                "D:/Program Files/Zotero/zotero.exe",
-                "item",
-                "get",
-                "REG12345",
-            ]
-        )
 
     def test_app_status_json(self):
         result = self.run_cli(["--json", "app", "status"])
@@ -541,49 +503,36 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(analyze_result.returncode, 0, msg=analyze_result.stderr)
         self.assertIn('"answer": "Analysis text"', analyze_result.stdout)
 
-    def test_session_status_json(self):
-        self.run_cli(["session", "use-item", "REG12345"])
-        result = self.run_cli(["--json", "session", "status"])
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn('"current_item": "REG12345"', result.stdout)
-
-    def test_session_use_library_normalizes_tree_view_library_ref(self):
-        result = self.run_cli(["--json", "session", "use-library", "L2"])
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn('"current_library": 2', result.stdout)
 
     def test_group_library_routes_use_group_scope(self):
         with fake_zotero_http_server(sqlite_path=self.env_paths["sqlite_path"], data_dir=self.env_paths["data_dir"]) as server:
             extra_env = {"ZOTERO_HTTP_PORT": str(server["port"])}
-            use_library = self.run_cli(["--json", "session", "use-library", "L2"], extra_env=extra_env)
-            self.assertEqual(use_library.returncode, 0, msg=use_library.stderr)
-
             find_result = self.run_cli(
-                ["--json", "item", "find", "Group", "--collection", "GCOLLAAA"],
+                ["--library", "L2", "--json", "item", "find", "Group", "--collection", "GCOLLAAA"],
                 extra_env=extra_env,
             )
             self.assertEqual(find_result.returncode, 0, msg=find_result.stderr)
             self.assertIn("GROUPKEY", find_result.stdout)
 
-            export_result = self.run_cli(["--json", "item", "export", "GROUPKEY", "--format", "ris"], extra_env=extra_env)
+            export_result = self.run_cli(["--library", "L2", "--json", "item", "export", "GROUPKEY", "--format", "ris"], extra_env=extra_env)
             self.assertEqual(export_result.returncode, 0, msg=export_result.stderr)
             self.assertIn("GROUPKEY", export_result.stdout)
 
             citation_result = self.run_cli(
-                ["--json", "item", "citation", "GROUPKEY", "--style", "apa", "--locale", "en-US"],
+                ["--library", "L2", "--json", "item", "citation", "GROUPKEY", "--style", "apa", "--locale", "en-US"],
                 extra_env=extra_env,
             )
             self.assertEqual(citation_result.returncode, 0, msg=citation_result.stderr)
             self.assertIn("citation", citation_result.stdout)
 
             bibliography_result = self.run_cli(
-                ["--json", "item", "bibliography", "GROUPKEY", "--style", "apa", "--locale", "en-US"],
+                ["--library", "L2", "--json", "item", "bibliography", "GROUPKEY", "--style", "apa", "--locale", "en-US"],
                 extra_env=extra_env,
             )
             self.assertEqual(bibliography_result.returncode, 0, msg=bibliography_result.stderr)
             self.assertIn("bibliography", bibliography_result.stdout)
 
-            search_result = self.run_cli(["--json", "search", "items", "GSEARCHKEY"], extra_env=extra_env)
+            search_result = self.run_cli(["--library", "L2", "--json", "search", "items", "GSEARCHKEY"], extra_env=extra_env)
             self.assertEqual(search_result.returncode, 0, msg=search_result.stderr)
             self.assertIn("GROUPKEY", search_result.stdout)
 

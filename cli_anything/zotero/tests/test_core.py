@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
 
-from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_mod, docx_static, docx_zoterify, imports as imports_mod, jsbridge, notes as notes_mod, rendering, session as session_mod
+from cli_anything.zotero.core import analysis, catalog, discovery, docx as docx_mod, docx_static, docx_zoterify, imports as imports_mod, jsbridge, notes as notes_mod, rendering
 from cli_anything.zotero.tests._helpers import create_sample_environment, fake_zotero_http_server, sample_pdf_bytes
 from cli_anything.zotero.tests import _sqlite_fixture as zotero_sqlite
 from cli_anything.zotero.utils import openai_api, zotero_http, zotero_paths
@@ -310,7 +310,7 @@ class DocxCitationInspectionTests(unittest.TestCase):
             with fake_zotero_http_server(sqlite_path=env["sqlite_path"], data_dir=env["data_dir"]) as server:
                 runtime.environment.port = server["port"]
                 runtime.local_api_available = True
-                payload = docx_static.render_static_citations(runtime, source, output, session={}, overwrite=True)
+                payload = docx_static.render_static_citations(runtime, source, output, library_id=None, overwrite=True)
 
             document_xml = zipfile.ZipFile(output).read("word/document.xml").decode("utf-8")
 
@@ -346,7 +346,7 @@ class DocxCitationInspectionTests(unittest.TestCase):
                     "cli_anything.zotero.core.discovery.launch_zotero",
                     return_value={"connector_ready": True, "local_api_ready": True},
                 ) as launch:
-                    payload = docx_static.render_static_citations(runtime, source, output, session={}, overwrite=True)
+                    payload = docx_static.render_static_citations(runtime, source, output, library_id=None, overwrite=True)
 
         launch.assert_called_once()
         self.assertTrue(payload["ok"])
@@ -380,7 +380,7 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 ),
                 mock.patch("cli_anything.zotero.core.docx_static.time.sleep"),
             ):
-                payload = docx_static.render_static_citations(runtime, source, output, session={}, overwrite=True)
+                payload = docx_static.render_static_citations(runtime, source, output, library_id=None, overwrite=True)
 
         self.assertTrue(payload["ok"])
         self.assertEqual(citation.call_count, 2)
@@ -508,7 +508,7 @@ class DocxCitationInspectionTests(unittest.TestCase):
                 executable=str(env["executable"]),
             )
 
-            payload = docx_zoterify.build_working_docx(runtime, source, output, session={})
+            payload = docx_zoterify.build_working_docx(runtime, source, output, library_id=None)
             document_xml = zipfile.ZipFile(output).read("word/document.xml").decode("utf-8")
             rels_xml = zipfile.ZipFile(output).read("word/_rels/document.xml.rels").decode("utf-8")
 
@@ -954,36 +954,6 @@ class SQLiteInspectionTests(unittest.TestCase):
             zotero_sqlite.connect_writable(self.env["sqlite_path"])
 
 
-class SessionTests(unittest.TestCase):
-    def test_save_and_load_session_state(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with mock.patch.dict("os.environ", {"CLI_ANYTHING_ZOTERO_STATE_DIR": tmpdir}, clear=False):
-                state = session_mod.default_session_state()
-                state["current_item"] = "REG12345"
-                session_mod.save_session_state(state)
-                loaded = session_mod.load_session_state()
-                self.assertEqual(loaded["current_item"], "REG12345")
-
-    def test_session_library_id_handles_none_default_session(self):
-        # Fresh session always includes current_library: None — must not int(None).
-        self.assertEqual(session_mod.session_library_id(session_mod.default_session_state()), 1)
-        self.assertEqual(session_mod.session_library_id({"current_library": None}), 1)
-        self.assertEqual(session_mod.session_library_id({}), 1)
-        self.assertEqual(session_mod.session_library_id({"current_library": 2}), 2)
-        self.assertEqual(session_mod.session_library_id({"current_library": "3"}), 3)
-        self.assertEqual(session_mod.session_library_id(None, default=1), 1)
-
-    def test_expand_repl_aliases(self):
-        state = {"current_library": "1", "current_collection": "2", "current_item": "REG12345"}
-        expanded = session_mod.expand_repl_aliases_with_state(["item", "get", "@item", "@collection"], state)
-        self.assertEqual(expanded, ["item", "get", "REG12345", "2"])
-
-    def test_normalize_library_ref_accepts_plain_and_tree_view_ids(self):
-        self.assertEqual(zotero_sqlite.normalize_library_ref("1"), 1)
-        self.assertEqual(zotero_sqlite.normalize_library_ref("L1"), 1)
-        self.assertEqual(zotero_sqlite.normalize_library_ref(2), 2)
-
-
 class HttpUtilityTests(unittest.TestCase):
     def test_build_runtime_context_reports_unavailable_services(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1161,7 +1131,7 @@ class ImportCoreTests(unittest.TestCase):
                         self.runtime,
                         json_path,
                         tags=["alpha", "beta"],
-                        session={"current_collection": "COLLAAAA"},
+                        collection_ref="COLLAAAA",
                     )
 
         save_items.assert_called_once()
@@ -1185,14 +1155,14 @@ class ImportCoreTests(unittest.TestCase):
                     payload = imports_mod.import_file(
                         self.runtime,
                         ris_path,
-                        collection_ref="C99",
+                        collection_ref="C1",
                         tags=["imported"],
                     )
 
         import_text.assert_called_once()
         self.assertIn("Imported Title", import_text.call_args.args[1])
         update_session.assert_called_once()
-        self.assertEqual(update_session.call_args.kwargs["target"], "C99")
+        self.assertEqual(update_session.call_args.kwargs["target"], "C1")
         self.assertEqual(payload["imported_count"], 1)
         self.assertTrue(payload["ok"])
 
@@ -1814,12 +1784,12 @@ class WorkflowCoreTests(unittest.TestCase):
         self.assertEqual(collections[0]["key"], "COLLAAAA")
 
         with mock.patch.object(self.runtime, "local_api_available", False):
-            items = catalog.find_items(self.runtime, "Sample", limit=10, session={})
+            items = catalog.find_items(self.runtime, "Sample", limit=10, library_id=None)
         self.assertEqual(items[0]["key"], "REG12345")
         self.assertEqual(set(items[0]), set(catalog._ITEM_SUMMARY_FIELDS))
         self.assertFalse(items[0]["isAttachment"])
 
-        exact = catalog.find_items(self.runtime, "Sample Title", exact_title=True, limit=10, session={})
+        exact = catalog.find_items(self.runtime, "Sample Title", exact_title=True, limit=10, library_id=None)
         self.assertEqual(exact[0]["itemID"], 1)
 
     def test_live_catalog_returns_bridge_data(self):
@@ -1853,7 +1823,7 @@ class WorkflowCoreTests(unittest.TestCase):
             catalog.item_children(self.runtime, "REG12345"),
             catalog.item_notes(self.runtime, "REG12345"),
             catalog.item_attachments(self.runtime, "REG67890"),
-            catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2}),
+            catalog.search_items(self.runtime, "GSEARCHKEY", library_id=2),
             catalog.tag_items(self.runtime, "sample-tag"),
         )
         for items in routes:
@@ -1861,18 +1831,18 @@ class WorkflowCoreTests(unittest.TestCase):
             self.assertEqual(set(items[0]), set(catalog._ITEM_SUMMARY_FIELDS))
 
     def test_collection_scoped_item_find(self):
-        items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, session={})
+        items = catalog.find_items(self.runtime, "Sample", collection_ref="COLLAAAA", limit=5, library_id=None)
         self.assertEqual(items[0]["key"], "REG12345")
 
     def test_item_find_accepts_quick_search_scope(self):
-        items = catalog.find_items(self.runtime, "Sample", limit=5, search_scope="fields", session={})
+        items = catalog.find_items(self.runtime, "Sample", limit=5, search_scope="fields", library_id=None)
         self.assertEqual(items[0]["key"], "REG12345")
 
     def test_item_find_searches_note_content_by_default(self):
-        items = catalog.find_items(self.runtime, "Example note", limit=5, session={})
+        items = catalog.find_items(self.runtime, "Example note", limit=5, library_id=None)
         self.assertEqual(items[0]["key"], "NOTEKEY")
         self.assertEqual(items[0]["notePreview"], "Example note")
-        scoped = catalog.find_items(self.runtime, "Example note", collection_ref="COLLAAAA", limit=5, session={})
+        scoped = catalog.find_items(self.runtime, "Example note", collection_ref="COLLAAAA", limit=5, library_id=None)
         self.assertEqual(scoped[0]["key"], "NOTEKEY")
 
     def test_catalog_requires_running_zotero(self):
@@ -1901,11 +1871,11 @@ class WorkflowCoreTests(unittest.TestCase):
             "Group",
             collection_ref="GCOLLAAA",
             limit=5,
-            session={"current_library": 2},
+            library_id=2,
         )
         self.assertEqual(items[0]["libraryID"], 2)
 
-        payload = catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2})
+        payload = catalog.search_items(self.runtime, "GSEARCHKEY", library_id=2)
         self.assertIn("GROUPKEY", [item["key"] for item in payload])
 
     def test_item_notes_and_note_get(self):
@@ -2032,7 +2002,7 @@ class WorkflowCoreTests(unittest.TestCase):
     def test_rendering_uses_group_library_local_api_scope(self):
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_text", return_value="TY  - JOUR\nER  - \n") as get_text:
-                export_payload = rendering.export_item(self.runtime, "GROUPKEY", "ris", session={"current_library": 2})
+                export_payload = rendering.export_item(self.runtime, "GROUPKEY", "ris", library_id=2)
         self.assertEqual(export_payload["libraryID"], 2)
         self.assertIn("/api/groups/42/items/GROUPKEY", get_text.call_args.args[1])
 

@@ -63,14 +63,14 @@
 - local-file and URL PDF validation, including magic-byte acceptance when `Content-Type` is wrong
 - partial-success attachment reporting and non-zero exit semantics
 - duplicate attachment skipping within the same import request
-- session-target fallback chain
+- explicit import target and default personal-library destination
 - repeatable tag propagation to `updateSession`
 
 ## CLI / Subprocess Plan
 
 - root `--help`
-- default REPL entry
-- REPL help text
+- default help output and removed session/REPL commands
+- GUI selection, empty/multiple selection errors, and ignored legacy session files
 - `app status --json`
 - `app enable-local-api --json`
 - `collection list/find --json`
@@ -78,7 +78,7 @@
 - `note get/add --json`
 - `item analyze --json` against a fake OpenAI-compatible endpoint
 - group-library `item find/export/citation/bibliography/search items` routing
-- `session use-library L<id>` normalization
+- `--library L<id>` normalization and per-invocation scope
 - force-installed subprocess resolution via `CLI_ANYTHING_FORCE_INSTALLED=1`
 - `import json` with inline local and URL PDF attachments
 - `import file` with `--attachments-manifest`
@@ -94,14 +94,13 @@ remain separately opt-in. The live E2E group stays on one pytest worker.
 ### Non-Mutating
 
 - `app ping`
-- `collection use-selected`
+- GUI selection through `collection get` (manual live smoke check)
 - `collection tree/get/items`
 - `item list/get/find/attachments/file`
 - `item notes`
 - `note get`
 - `tag list/items`
 - `search list/get/items` when saved searches exist
-- `session use-collection/use-item`
 - `style list`
 - `item context`
 - `item citation`

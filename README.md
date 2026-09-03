@@ -91,6 +91,11 @@ zotero-cli --json docx cite draft.docx --output draft-cited.docx --mode auto --f
 
 ## CLI-First Usage
 
+Commands are stateless. Use `--library <id>` before the command for a group library.
+`item get` / `collection get` without a reference read the current GUI selection;
+other object commands require explicit references. Session and REPL commands have
+been removed; see [target selection and migration](docs/COMMANDS.md#targets-and-library-scope).
+
 `cli-anything-zotero` is now maintained as a CLI/SDK-first tool. The primary interface is the `zotero-cli` shell command, which works well for Codex, Claude Code, Cursor, shell scripts, and other agents that can run terminal commands.
 
 For legacy MCP users, install the frozen MCP release explicitly:

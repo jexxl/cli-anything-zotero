@@ -53,7 +53,7 @@ def find_duplicates(
             message="Use bridge Zotero.Duplicates via item duplicates --by zotero",
         )
 
-    items = catalog.list_items(runtime, session={"current_library": library_id})
+    items = catalog.list_items(runtime, library_id=library_id)
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in items:
         if item.get("isAttachment") or item.get("isNote") or item.get("isAnnotation"):

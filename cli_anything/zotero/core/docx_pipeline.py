@@ -21,7 +21,7 @@ def cite_document(
     style: str = docx_static.DEFAULT_STYLE,
     locale: str = docx_static.DEFAULT_LOCALE,
     bibliography: str = "auto",
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     force: bool = False,
     open_document: bool = True,
     debug_dir: str | Path | None = None,
@@ -49,7 +49,7 @@ def cite_document(
 
     # Step 1: validate placeholders
     try:
-        validation = docx_tools.validate_placeholders(runtime, source, session=session)
+        validation = docx_tools.validate_placeholders(runtime, source, library_id=library_id)
     except Exception as exc:
         return result_payload(
             action="docx_cite",
@@ -144,7 +144,7 @@ def cite_document(
                 style=style,
                 locale=locale,
                 bibliography=bibliography,
-                session=session,
+                library_id=library_id,
                 overwrite=force,
             )
         else:
@@ -157,7 +157,7 @@ def cite_document(
                 style=style,
                 locale=locale,
                 bibliography=bibliography,
-                session=session,
+                library_id=library_id,
                 open_document=open_document,
                 overwrite=force,
                 debug_dir=debug_dir,
@@ -174,7 +174,7 @@ def cite_document(
                     style=style,
                     locale=locale,
                     bibliography=bibliography,
-                    session=session,
+                    library_id=library_id,
                     overwrite=force,
                 )
                 chosen = "static"

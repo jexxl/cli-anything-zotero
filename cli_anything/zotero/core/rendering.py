@@ -15,16 +15,16 @@ def _require_local_api(runtime: RuntimeContext) -> None:
     discovery.require_local_api(runtime)
 
 
-def _resolve_item(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
-    item = get_item(runtime, ref, session=session)
+def _resolve_item(runtime: RuntimeContext, ref: str | int | None, library_id: int | None = None) -> dict[str, Any]:
+    item = get_item(runtime, ref, library_id=library_id)
     return item
 
 
-def export_item(runtime: RuntimeContext, ref: str | int | None, fmt: str, session: dict[str, Any] | None = None) -> dict[str, Any]:
+def export_item(runtime: RuntimeContext, ref: str | int | None, fmt: str, library_id: int | None = None) -> dict[str, Any]:
     _require_local_api(runtime)
     if fmt not in SUPPORTED_EXPORT_FORMATS:
         raise RuntimeError(f"Unsupported export format: {fmt}")
-    item = _resolve_item(runtime, ref, session=session)
+    item = _resolve_item(runtime, ref, library_id=library_id)
     key = str(item["key"])
     scope = local_api_scope(runtime, int(item["libraryID"]))
     body = zotero_http.local_api_get_text(runtime.environment.port, f"{scope}/items/{key}", params={"format": fmt, "includeTrashed": "1"})
@@ -38,10 +38,10 @@ def citation_item(
     style: str | None = None,
     locale: str | None = None,
     linkwrap: bool = False,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
     _require_local_api(runtime)
-    item = _resolve_item(runtime, ref, session=session)
+    item = _resolve_item(runtime, ref, library_id=library_id)
     key = str(item["key"])
     params: dict[str, Any] = {"format": "json", "include": "citation", "includeTrashed": "1"}
     if style:
@@ -70,10 +70,10 @@ def bibliography_item(
     style: str | None = None,
     locale: str | None = None,
     linkwrap: bool = False,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
     _require_local_api(runtime)
-    item = _resolve_item(runtime, ref, session=session)
+    item = _resolve_item(runtime, ref, library_id=library_id)
     key = str(item["key"])
     params: dict[str, Any] = {"format": "json", "include": "bib", "includeTrashed": "1"}
     if style:

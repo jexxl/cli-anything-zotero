@@ -228,7 +228,7 @@ def cascade_download_pdf(
 
 def item_has_pdf(runtime: Any, item_key: str, *, library_id: int = 1) -> bool:
     try:
-        item = catalog.get_item(runtime, item_key, session={"current_library": library_id})
+        item = catalog.get_item(runtime, item_key, library_id=library_id)
     except RuntimeError:
         return False
     return bool(item.get("hasPdf"))
@@ -248,7 +248,7 @@ def fetch_pdf_for_item(
     """Find/attach a PDF for one item using Zotero + OA cascade."""
     sources = sources or list(_DEFAULT_SOURCES)
     try:
-        item = catalog.get_item(runtime, item_key, session={"current_library": library_id})
+        item = catalog.get_item(runtime, item_key, library_id=library_id)
     except RuntimeError:
         return result_payload(
             action="item_fetch_pdf",

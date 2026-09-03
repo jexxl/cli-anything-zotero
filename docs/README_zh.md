@@ -2,6 +2,11 @@
 
 **让 AI 帮你管理 Zotero 文献库。**
 
+CLI 已移除持久化 session 和 REPL。`item get`、`collection get` 省略引用时读取 GUI 当前选择；
+其他对象操作需显式传入引用。使用 `zotero-cli --library <ID> ...` 选择群组库；
+导入未指定 collection 时进入指定库或个人库根目录。
+详见[参数与迁移说明](COMMANDS.md#targets-and-library-scope)。
+
 基于 [CLI-Anything](https://github.com/HKUDS/CLI-Anything) 框架。专为 AI Agent 和高级用户设计。
 
 > **MCP legacy 提示：** `v0.9.5` 是最后一个包含 `zotero-mcp` 命令和 `cli-anything-zotero[mcp]` extra 的版本。后续版本以 CLI/SDK 为主。仍需要 MCP 的用户请固定安装 `pip install "cli-anything-zotero[mcp]==0.9.5"`，或使用 `legacy/mcp` 分支。

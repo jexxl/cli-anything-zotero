@@ -20,7 +20,6 @@ class AgentHarnessPackagingTests(unittest.TestCase):
             HARNESS_ROOT / "templates" / "SKILL.md.template",
             HARNESS_ROOT / "cli_anything" / "zotero" / "README.md",
             HARNESS_ROOT / "cli_anything" / "zotero" / "zotero_cli.py",
-            HARNESS_ROOT / "cli_anything" / "zotero" / "utils" / "repl_skin.py",
             HARNESS_ROOT / "cli_anything" / "zotero" / "skills" / "SKILL.md",
             HARNESS_ROOT / "cli_anything" / "zotero" / "tests" / "TEST.md",
         ]

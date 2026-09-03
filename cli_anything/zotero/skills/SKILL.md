@@ -233,10 +233,16 @@ zotero-cli sync
 
 # Execute arbitrary Zotero JavaScript
 zotero-cli js "return Zotero.Items.getAll(1).length;" --wait 5
-
-# Interactive REPL
-zotero-cli repl
 ```
+
+## Target selection
+
+Use `zotero-cli --library <ID> ...` for a group library. Library-wide queries and
+bridge writes default to the personal library. Only `item get` and `collection get`
+read GUI selection when the reference is omitted; empty or multiple selections fail.
+For follow-up operations, reuse the returned key and libraryID explicitly. Imports
+use the supplied collection or library root (personal library by default).
+Use shell variables for repeated references; CLI session and REPL commands are removed.
 
 ## Output Format
 

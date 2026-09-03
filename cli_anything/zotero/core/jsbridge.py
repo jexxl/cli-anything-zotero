@@ -409,6 +409,12 @@ class JSBridgeClient:
                     : Zotero.Collections.getByLibraryAndKey(libraryID, String(ref));
                 return col && col.libraryID === libraryID ? col : null;
             }
+            if (input.operation === 'selection') {
+                var pane = Zotero.getActiveZoteroPane();
+                if (!pane) return {ok:false, error:'No active Zotero library window.'};
+                var selected = input.kind === 'item' ? pane.getSelectedItems() : [pane.getSelectedCollection()];
+                return selected.filter(Boolean).map(o => ({key:o.key, libraryID:o.libraryID}));
+            }
             if (input.operation === 'libraries') {
                 return Zotero.Libraries.getAll().map(l => ({
                     libraryID:l.libraryID, type:l.libraryType, name:l.name, editable:!!l.editable,

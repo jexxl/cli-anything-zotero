@@ -98,19 +98,20 @@ def build_item_context(
     include_bibtex: bool = False,
     include_csljson: bool = False,
     include_links: bool = False,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
-    item = get_item(runtime, ref, session=session)
-    attachments = item_attachments(runtime, item["key"], session=session, trash="include", detail=True)
+    item = get_item(runtime, ref, library_id=library_id)
+    library_id = int(item["libraryID"])
+    attachments = item_attachments(runtime, item["key"], library_id=library_id, trash="include", detail=True)
     notes: list[dict[str, Any]] = []
     if include_notes:
-        notes = notes_core.get_item_notes(runtime, item["key"], session=session)
+        notes = notes_core.get_item_notes(runtime, item["key"], library_id=library_id)
 
     exports: dict[str, str] = {}
     if include_bibtex:
-        exports["bibtex"] = rendering.export_item(runtime, item["key"], "bibtex", session=session)["content"]
+        exports["bibtex"] = rendering.export_item(runtime, item["key"], "bibtex", library_id=library_id)["content"]
     if include_csljson:
-        exports["csljson"] = rendering.export_item(runtime, item["key"], "csljson", session=session)["content"]
+        exports["csljson"] = rendering.export_item(runtime, item["key"], "csljson", library_id=library_id)["content"]
 
     payload = {
         "item": item,
@@ -132,7 +133,7 @@ def analyze_item(
     include_notes: bool = False,
     include_bibtex: bool = False,
     include_csljson: bool = False,
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
 ) -> dict[str, Any]:
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
@@ -145,7 +146,7 @@ def analyze_item(
         include_bibtex=include_bibtex,
         include_csljson=include_csljson,
         include_links=True,
-        session=session,
+        library_id=library_id,
     )
     input_text = (
         "Use the Zotero item context below to answer the user's question.\n\n"

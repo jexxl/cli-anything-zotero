@@ -57,33 +57,15 @@ def _read_json_payload(path: Path, *, label: str) -> Any:
         raise RuntimeError(f"Invalid JSON {label}: {path}: {exc}") from exc
 
 
-def _default_user_library_target(runtime: RuntimeContext) -> str:
-    library = next((row for row in catalog.list_libraries(runtime) if row.get("type") == "user"), None)
-    if library:
-        return f"L{library['libraryID']}"
-    return "L1"
-
-
-def _session_library_id(session: dict[str, Any] | None) -> int | None:
-    session = session or {}
-    current_library = session.get("current_library")
-    if current_library is None:
-        return None
-    return int(str(current_library).removeprefix("L").removeprefix("l"))
-
-
-def _resolve_target(runtime: RuntimeContext, collection_ref: str | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
-    session = session or {}
-    session_library_id = _session_library_id(session)
+def _resolve_target(runtime: RuntimeContext, collection_ref: str | None, library_id: int | None = None) -> dict[str, Any]:
     if collection_ref:
-        if _TREE_VIEW_ID_RE.match(collection_ref):
-            kind = "library" if collection_ref.startswith("L") else "collection"
-            return {"treeViewID": collection_ref, "source": "explicit", "kind": kind}
-        collection = catalog.get_collection(
-            runtime,
-            collection_ref,
-            session={"current_library": session_library_id} if session_library_id is not None else None,
-        )
+        if _TREE_VIEW_ID_RE.match(collection_ref) and collection_ref.startswith("L"):
+            target_library = catalog.resolve_library_id(runtime, collection_ref)
+            if library_id is not None and catalog.resolve_library_id(runtime, library_id) != target_library:
+                raise RuntimeError("Import target is outside the specified library.")
+            return {"treeViewID": f"L{target_library}", "source": "explicit", "kind": "library", "libraryID": target_library}
+        ref = collection_ref[1:] if _TREE_VIEW_ID_RE.match(collection_ref) else collection_ref
+        collection = catalog.get_collection(runtime, ref, library_id=library_id)
         return {
             "treeViewID": f"C{collection['collectionID']}",
             "source": "explicit",
@@ -93,54 +75,9 @@ def _resolve_target(runtime: RuntimeContext, collection_ref: str | None, session
             "collectionName": collection["collectionName"],
             "libraryID": collection["libraryID"],
         }
-
-    current_collection = session.get("current_collection")
-    if current_collection:
-        if _TREE_VIEW_ID_RE.match(str(current_collection)):
-            kind = "library" if str(current_collection).startswith("L") else "collection"
-            return {"treeViewID": str(current_collection), "source": "session", "kind": kind}
-        try:
-            collection = catalog.get_collection(
-                runtime,
-                current_collection,
-                session={"current_library": session_library_id} if session_library_id is not None else None,
-            )
-        except RuntimeError:
-            collection = None
-        if collection:
-            return {
-                "treeViewID": f"C{collection['collectionID']}",
-                "source": "session",
-                "kind": "collection",
-                "collectionID": collection["collectionID"],
-                "collectionKey": collection["key"],
-                "collectionName": collection["collectionName"],
-                "libraryID": collection["libraryID"],
-            }
-
-    if runtime.connector_available:
-        selected = zotero_http.get_selected_collection(runtime.environment.port)
-        if selected.get("id") is not None:
-            return {
-                "treeViewID": f"C{selected['id']}",
-                "source": "selected",
-                "kind": "collection",
-                "collectionID": selected["id"],
-                "collectionName": selected.get("name"),
-                "libraryID": selected.get("libraryID"),
-                "libraryName": selected.get("libraryName"),
-            }
-        return {
-            "treeViewID": f"L{selected['libraryID']}",
-            "source": "selected",
-            "kind": "library",
-            "libraryID": selected.get("libraryID"),
-            "libraryName": selected.get("libraryName"),
-        }
-
     return {
-        "treeViewID": _default_user_library_target(runtime),
-        "source": "user_library",
+        "treeViewID": f"L{catalog.default_library(runtime, library_id)}",
+        "source": "explicit" if library_id is not None else "user_library",
         "kind": "library",
     }
 
@@ -550,7 +487,7 @@ def import_file(
     *,
     collection_ref: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     attachments_manifest: str | Path | None = None,
     attachment_delay_ms: int = 0,
     attachment_timeout: int = 60,
@@ -590,11 +527,12 @@ def import_file(
             source_path=source_path,
             collection_ref=collection_ref,
             tags=tags,
-            session=session,
+            library_id=library_id,
             plans=plans,
             connector_timeout=connector_timeout,
         )
 
+    target = _resolve_target(runtime, collection_ref, library_id=library_id)
     session_id = _session_id("import-file")
     imported = zotero_http.connector_import_text(
         runtime.environment.port,
@@ -603,7 +541,6 @@ def import_file(
         content_type=ct,
         timeout=connector_timeout,
     )
-    target = _resolve_target(runtime, collection_ref, session=session)
     normalized_tags = _normalize_tags(list(tags))
     zotero_http.connector_update_session(
         runtime.environment.port,
@@ -641,7 +578,7 @@ def import_json(
     *,
     collection_ref: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
+    library_id: int | None = None,
     attachment_delay_ms: int = 0,
     attachment_timeout: int = 60,
 ) -> dict[str, Any]:
@@ -655,9 +592,9 @@ def import_json(
         default_delay_ms=attachment_delay_ms,
         default_timeout=attachment_timeout,
     )
+    target = _resolve_target(runtime, collection_ref, library_id=library_id)
     session_id = _session_id("import-json")
     zotero_http.connector_save_items(runtime.environment.port, items, session_id=session_id)
-    target = _resolve_target(runtime, collection_ref, session=session)
     normalized_tags = _normalize_tags(list(tags))
     zotero_http.connector_update_session(
         runtime.environment.port,
@@ -774,12 +711,12 @@ def _import_bibtex_entries(
     source_path: Path,
     collection_ref: str | None,
     tags: list[str] | tuple[str, ...],
-    session: dict[str, Any] | None,
+    library_id: int | None,
     plans: list[dict[str, Any]],
     connector_timeout: int,
 ) -> dict[str, Any]:
     entries = _split_bibtex_entries(content)
-    target = _resolve_target(runtime, collection_ref, session=session)
+    target = _resolve_target(runtime, collection_ref, library_id=library_id)
     normalized_tags = _normalize_tags(list(tags))
     all_items: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -889,7 +826,6 @@ def import_doi(
     *,
     collection_key: str | None = None,
     tags: list[str] | tuple[str, ...] = (),
-    session: dict[str, Any] | None = None,
     dedupe: bool = True,
     if_exists: str = "file",
     prefer_translator: bool = True,
@@ -1021,6 +957,7 @@ def import_doi(
     try:
         _require_connector(runtime)
         bibtex = fetch_crossref_bibtex(normalized)
+        target = _resolve_target(runtime, collection_key, library_id=library_id)
         session_id = _session_id("import-doi-crossref")
         imported = zotero_http.connector_import_text(
             runtime.environment.port,
@@ -1029,7 +966,6 @@ def import_doi(
             content_type="text/x-bibtex",
             timeout=connector_timeout,
         )
-        target = _resolve_target(runtime, collection_key, session=session)
         normalized_tags = _normalize_tags(tag_list)
         zotero_http.connector_update_session(
             runtime.environment.port,

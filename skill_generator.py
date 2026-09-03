@@ -162,10 +162,10 @@ def generate_important_constraints(software_name: str) -> list[str]:
         return []
     return [
         "`search items`, `item export`, `item citation`, and `item bibliography` require Zotero's Local API to be enabled.",
-        "`note add` depends on the live Zotero GUI context and expects the same library to be selected in the app.",
+        "Only `item get` and `collection get` without references read GUI selection. Pass explicit keys and library IDs for follow-up operations.",
         "Import-time PDF attachment support is limited to items created in the same connector session; arbitrary existing-item attachment upload is still out of scope.",
         "Experimental SQLite write commands are local-only, user-library-only, and should be treated as non-stable power-user operations.",
-        "If a bare key is duplicated across libraries, set `session use-library <id>` before follow-up commands.",
+        "Use `zotero-cli --library <id> ...` for explicit library scope; CLI session and REPL commands are removed.",
     ]
 
 
