@@ -199,6 +199,20 @@ class CliEntrypointTests(unittest.TestCase):
         result = dispatch(["--help"], prog_name="zotero-cli")
         self.assertEqual(result, 0)
 
+    def test_collection_read_failure_returns_nonzero(self):
+        message = 'getAnnotations() can only be called on file attachments'
+        with (
+            mock.patch.object(catalog, 'collection_items', side_effect=RuntimeError(message)),
+            mock.patch('click.echo') as echo,
+        ):
+            code = dispatch(['--json', 'collection', 'items', 'Z22PTVVE'])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(echo.call_args.args[0]), {'error': message})
+
+        result = self.run_cli(['--json', 'collection', 'items', 'MISSING'], real_process=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('Collection not found', json.loads(result.stdout)['error'])
+
     def test_emit_js_treats_legacy_error_strings_as_failure(self):
         with mock.patch("cli_anything.zotero.zotero_cli.emit") as emit:
             code = emit_js(None, {"ok": True, "data": "ERROR: item MISSING not found"})

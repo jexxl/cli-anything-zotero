@@ -450,8 +450,8 @@ class JSBridgeClient:
                 if (input.parentRef !== undefined && input.parentRef !== null) {
                     var parent = resolveItem(input.parentRef, input.libraryID);
                     if (!parent) return [];
-                    var ids = parent.isAttachment() ? parent.getAnnotations(true).map(a => a.id)
-                        : parent.getNotes(true).concat(parent.getAttachments(true));
+                    var ids = parent.isFileAttachment() ? parent.getAnnotations(true).map(a => a.id)
+                        : parent.isRegularItem() ? parent.getNotes(true).concat(parent.getAttachments(true)) : [];
                     items = ids.map(id => Zotero.Items.get(id));
                 } else if (input.collectionRef !== undefined && input.collectionRef !== null) {
                     var collection = resolveCollection(input.collectionRef, input.libraryID);
@@ -463,7 +463,7 @@ class JSBridgeClient:
                         descendants.push(...(scopedItem.isRegularItem() ? scopedItem.getNotes(true) : []), ...attachmentIDs);
                         for (var attachmentID of attachmentIDs) {
                             var attachment = Zotero.Items.get(attachmentID);
-                            if (attachment) descendants.push(...attachment.getAnnotations(true).map(a => a.id));
+                            if (attachment && attachment.isFileAttachment()) descendants.push(...attachment.getAnnotations(true).map(a => a.id));
                         }
                     }
                     items.push(...descendants.map(id => Zotero.Items.get(id)));
