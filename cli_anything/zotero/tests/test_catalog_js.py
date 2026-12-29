@@ -272,3 +272,79 @@ def test_delete_collection_rejects_already_trashed():
     payload = json.loads(result.stdout)
     assert payload['res']['code'] == 'ALREADY_TRASHED'
     assert payload['saved'] is False
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+def test_manage_tags_many_handles_missing_unchanged_and_changed():
+    client = JSBridgeClient()
+    entries = [
+        {'key': 'MISS0001', 'add': ['x'], 'remove': []},
+        {'key': 'SAME0001', 'add': ['x'], 'remove': []},
+        {'key': 'CHNG0001', 'add': ['x'], 'remove': ['old']},
+    ]
+    with mock.patch.object(client, 'execute_js') as execute:
+        client.manage_tags_many(entries, library_id=2)
+    code = execute.call_args.args[0]
+    script = '''
+        const saved = [];
+        const items = {
+            SAME0001: {
+                addTag: () => {}, removeTag: () => {}, hasChanged: () => false,
+                saveTx: async () => { saved.push('SAME0001'); }, getField: () => 'Same'
+            },
+            CHNG0001: {
+                addTag: () => {}, removeTag: () => {}, hasChanged: () => true,
+                saveTx: async () => { saved.push('CHNG0001'); }, getField: () => 'Changed'
+            }
+        };
+        const Zotero = {Items: {getByLibraryAndKey: (lib, key) => lib === 2 ? (items[key] || null) : null}};
+        (async () => {''' + code + '''})()
+            .then(res => console.log(JSON.stringify({res, saved})))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+    '''
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload['saved'] == ['CHNG0001']
+    assert payload['res'][0]['ok'] is False
+    assert payload['res'][1] == {'key': 'SAME0001', 'ok': True, 'changed': False, 'title': 'Same'}
+    assert payload['res'][2] == {'key': 'CHNG0001', 'ok': True, 'changed': True, 'title': 'Changed'}
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+@pytest.mark.parametrize(('parent_key', 'expected_code'), [
+    ('MISS0001', 'ITEM_NOT_FOUND'),
+    ('NOTE0001', 'NOT_REGULAR_ITEM'),
+    ('REG00001', None),
+])
+def test_add_child_note_validates_parent(parent_key, expected_code):
+    client = JSBridgeClient()
+    with mock.patch.object(client, 'execute_js') as execute:
+        client.add_child_note(parent_key, '<p>Hello</p>', library_id=1)
+    code = execute.call_args.args[0]
+    script = '''
+        class FakeItem {
+            constructor(type) { this.type = type; this.key = 'NEWNOTE1'; this.id = 42; }
+            setNote(html) { this.html = html; }
+            async saveTx() { this.saved = true; }
+        }
+        const parents = {
+            NOTE0001: {id: 2, isRegularItem: () => false, getField: () => 'Note'},
+            REG00001: {id: 1, isRegularItem: () => true, getField: () => 'Paper Title'}
+        };
+        const Zotero = {
+            Item: FakeItem,
+            Items: {getByLibraryAndKey: (lib, key) => parents[key] || null}
+        };
+        (async () => {''' + code + '''})()
+            .then(res => console.log(JSON.stringify(res)))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+    '''
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    if expected_code is None:
+        assert payload == {'key': 'NEWNOTE1', 'itemID': 42, 'title': 'Paper Title'}
+    else:
+        assert payload['ok'] is False
+        assert payload['code'] == expected_code

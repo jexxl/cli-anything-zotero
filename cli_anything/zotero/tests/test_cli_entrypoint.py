@@ -448,6 +448,82 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(err_code, 1)
         self.assertEqual(json.loads(echo.call_args.args[0])['code'], 'EMPTY_SCAN')
 
+    def test_batch_command_validation_dry_run_stdin_and_progress(self):
+        help_result = self.run_cli(['batch', '--help'])
+        self.assertEqual(help_result.returncode, 0, msg=help_result.stderr)
+        self.assertIn('--dry-run', help_result.stdout)
+        self.assertIn('--jsonl-progress', help_result.stdout)
+
+        bridge = mock.Mock()
+        with mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge):
+            dry = self.run_cli(
+                ['--json', 'batch', '-', '--op', 'tag', '--dry-run'],
+                input_text='{"key": "ABCD1234", "add": ["reviewed"]}\n',
+            )
+        self.assertEqual(dry.returncode, 0, msg=dry.stderr)
+        dry_payload = json.loads(dry.stdout)
+        self.assertEqual(dry_payload['code'], 'DRY_RUN')
+        self.assertEqual(dry_payload['total'], 1)
+        bridge.manage_tags_many.assert_not_called()
+
+        with (
+            mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge),
+            mock.patch('cli_anything.zotero.core.audit.log_event'),
+            mock.patch('click.open_file', return_value=mock.MagicMock(__enter__=lambda s: mock.Mock(read=lambda: '{"key":"BAD","add":["x"]}\n'), __exit__=lambda *a: False)),
+            mock.patch('click.echo') as echo,
+        ):
+            bad_code = dispatch(['--json', 'batch', 'bad.jsonl', '--op', 'tag'])
+        self.assertEqual(bad_code, 1)
+        self.assertEqual(json.loads(echo.call_args.args[0])['code'], 'INVALID_INPUT')
+        bridge.manage_tags_many.assert_not_called()
+
+        bridge.manage_tags_many.return_value = {
+            'ok': True,
+            'data': [{'key': 'ABCD1234', 'ok': True, 'changed': True, 'title': 'Paper'}],
+        }
+        with mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge):
+            run = self.run_cli(
+                ['--json', 'batch', '-', '--jsonl-progress'],
+                input_text='{"op": "tag", "key": "ABCD1234", "add": ["reviewed"]}\n',
+            )
+        self.assertEqual(run.returncode, 0, msg=run.stderr)
+        first_line, rest = run.stdout.split('\n', 1)
+        self.assertEqual(json.loads(first_line)['key'], 'ABCD1234')
+        self.assertEqual(json.loads(rest)['succeeded'], 1)
+
+    def test_item_tag_single_and_multi_key_modes(self):
+        bridge = mock.Mock()
+        bridge.manage_tags.return_value = {'ok': True, 'data': 'OK: tags updated for Sample'}
+        with mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge):
+            single = self.run_cli(['--json', 'item', 'tag', 'ABCD1234', '--add', 'reviewed'])
+        self.assertEqual(single.returncode, 0, msg=single.stderr)
+        single_payload = json.loads(single.stdout)
+        self.assertEqual(single_payload['action'], 'item_tag')
+        self.assertEqual(single_payload['result'], 'OK: tags updated for Sample')
+        bridge.manage_tags.assert_called_once_with('ABCD1234', ['reviewed'], [], library_id=1)
+
+        bridge.manage_tags_many.return_value = {
+            'ok': True,
+            'data': [
+                {'key': 'ABCD1234', 'ok': True, 'changed': True, 'title': 'A'},
+                {'key': 'EFGH5678', 'ok': True, 'changed': False, 'title': 'B'},
+            ],
+        }
+        with mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge):
+            multi = self.run_cli(['--json', 'item', 'tag', 'ABCD1234', 'EFGH5678', '--add', 'reviewed'])
+        self.assertEqual(multi.returncode, 0, msg=multi.stderr)
+        multi_payload = json.loads(multi.stdout)
+        self.assertEqual(multi_payload['total'], 2)
+        self.assertEqual(multi_payload['changed'], 1)
+
+        with mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge):
+            from_stdin = self.run_cli(
+                ['--json', 'item', 'tag', '--keys-from', '-', '--add', 'reviewed'],
+                input_text='ABCD1234\n# comment\nEFGH5678\n',
+            )
+        self.assertEqual(from_stdin.returncode, 0, msg=from_stdin.stderr)
+        self.assertEqual(json.loads(from_stdin.stdout)['total'], 2)
+
     def test_docx_doctor_reports_optional_requirements(self):
         result = self.run_cli(["--json", "docx", "doctor"])
 

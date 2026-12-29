@@ -2284,6 +2284,102 @@ class WorkflowCoreTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_batch_parse_validate_and_run_ops(self):
+        from cli_anything.zotero.core import batch
+
+        note_path = Path(self.tmpdir.name) / "summary.md"
+        note_path.write_text("# Title\n\nBody", encoding="utf-8")
+
+        lines = [
+            "",
+            "# comment",
+            json.dumps({"op": "tag", "key": "AAAA1111", "add": "reviewed"}),
+            json.dumps({"op": "tag", "keys": ["BBBB2222", "CCCC3333"], "remove": ["unread"]}),
+            json.dumps({"op": "update", "key": "AAAA1111", "fields": {"year": 2025}, "type": "book"}),
+            json.dumps({"op": "note", "key": "AAAA1111", "file": "summary.md"}),
+            json.dumps({"op": "add-doi", "doi": "10.1000/test", "tags": ["t1"], "fetch_pdf": False}),
+            json.dumps({"op": "add-pmid", "pmid": 123456, "fetch_pdf": False}),
+        ]
+        ops, errors = batch.parse_lines(lines, base_dir=Path(self.tmpdir.name))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(ops), 6)
+        self.assertEqual(ops[2]["fields"], {"year": "2025"})
+        self.assertEqual(ops[2]["type"], "book")
+        self.assertEqual(ops[3]["format"], "markdown")
+
+        bad_ops, bad_errors = batch.parse_lines([
+            "not-json",
+            "[]",
+            json.dumps({"op": "update", "key": "AAAA1111"}),
+            json.dumps({"op": "update", "key": "AAAA1111", "fields": {"ok": True}}),
+            json.dumps({"op": "note", "key": "AAAA1111", "text": "a", "file": "summary.md"}),
+            json.dumps({"op": "add-pmid", "pmid": True}),
+            json.dumps({"op": "tag", "key": "bad", "add": ["x"]}),
+        ], base_dir=Path(self.tmpdir.name))
+        self.assertEqual(bad_ops, [])
+        self.assertEqual(len(bad_errors), 7)
+
+        self.assertEqual(batch.parse_keys(["AAAA1111 # note", "", "BBBB2222", "AAAA1111"]), ["AAAA1111", "BBBB2222"])
+        with self.assertRaises(batch.BatchLineError):
+            batch.parse_keys(["INVALID"])
+
+        class FakeBridge:
+            def __init__(self):
+                self.tag_calls = []
+
+            def manage_tags_many(self, chunk, *, library_id=1):
+                self.tag_calls.append((chunk, library_id))
+                return {
+                    "ok": True,
+                    "data": [
+                        {"key": e["key"], "ok": e["key"] != "CCCC3333", "changed": True, "title": "T", "error": "missing"}
+                        for e in chunk
+                    ],
+                }
+
+            def update_item_fields(self, key, fields, *, item_type=None, library_id=1):
+                return {"ok": True, "data": f"OK: {key} {item_type}"}
+
+            def add_child_note(self, key, note_html, *, library_id=1):
+                return {"ok": True, "data": {"key": "NOTE0001", "itemID": 9, "title": "T"}}
+
+            def import_from_pmid(self, pmid, *, collection_key=None, tags=None, library_id=1):
+                return {"ok": True, "data": {"ok": True, "key": "PMID0001", "title": "PubMed"}}
+
+        bridge = FakeBridge()
+        progress_rows = []
+        with mock.patch(
+            "cli_anything.zotero.core.add.add_doi",
+            return_value={"ok": True, "status": "success", "code": "IMPORTED", "key": "DOI00001", "title": "D"},
+        ):
+            rows = batch.run_batch(ops, runtime=self.runtime, bridge=bridge, library_id=2, progress=progress_rows.append)
+        self.assertEqual(len(bridge.tag_calls), 1)
+        self.assertEqual(len(bridge.tag_calls[0][0]), 3)
+        self.assertEqual(bridge.tag_calls[0][1], 2)
+        self.assertEqual(len(progress_rows), 7)
+        summary = batch.summarize(rows)
+        self.assertEqual(summary["status"], "partial_success")
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["succeeded"], 6)
+
+        stopped = batch.run_batch(ops, runtime=self.runtime, bridge=bridge, stop_on_error=True)
+        self.assertEqual(stopped[-1]["status"], "skipped")
+        self.assertEqual(batch.summarize(stopped)["skipped"], 4)
+
+        chunk_bridge = FakeBridge()
+        many_keys = [f"K{i:07d}" for i in range(batch.TAG_CHUNK + 5)]
+        tag_payload = batch.tag_items(chunk_bridge, many_keys, ["a"], [], library_id=1)
+        self.assertEqual(len(chunk_bridge.tag_calls), 2)
+        self.assertTrue(tag_payload["ok"])
+        self.assertEqual(tag_payload["total"], batch.TAG_CHUNK + 5)
+
+        isolated_bridge = FakeBridge()
+        with mock.patch.object(isolated_bridge, "update_item_fields", side_effect=RuntimeError("boom")):
+            iso_rows = batch.run_batch([ops[2], ops[3]], runtime=self.runtime, bridge=isolated_bridge)
+        self.assertFalse(iso_rows[0]["ok"])
+        self.assertIn("RuntimeError: boom", iso_rows[0]["error"])
+        self.assertTrue(iso_rows[1]["ok"])
+
     def test_item_context_aggregates_exports_and_links(self):
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.core.rendering.export_item", side_effect=[{"content": "@article{sample}"}, {"content": '{"id":"sample"}'}]):

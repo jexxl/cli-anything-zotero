@@ -609,6 +609,61 @@ class JSBridgeClient:
         )
         return self.execute_js(js, wait_seconds=4)
 
+    def manage_tags_many(self, entries: list[dict], *, library_id: int = 1) -> dict:
+        """Add or remove tags on multiple items in one bridge call.
+
+        Args:
+            entries: Items formatted as ``{"key": str, "add": [str], "remove": [str]}``.
+            library_id: Target Zotero library ID.
+
+        Returns:
+            Bridge transport envelope whose ``data`` holds one result dict per entry.
+        """
+        payload = [
+            {'key': str(e['key']), 'add': list(e.get('add') or []), 'remove': list(e.get('remove') or [])}
+            for e in entries
+        ]
+        js = (
+            f"var LIB = {int(library_id)}; var entries = {_js(payload)}; var out = []; "
+            "for (var e of entries) { try { "
+            "  var item = Zotero.Items.getByLibraryAndKey(LIB, e.key); "
+            "  if (!item) { out.push({key: e.key, ok: false, error: 'item not found'}); continue; } "
+            "  for (var t of e.add) { item.addTag(t); } "
+            "  for (var t of e.remove) { item.removeTag(t); } "
+            "  var changed = item.hasChanged(); "
+            "  if (changed) { await item.saveTx(); } "
+            "  out.push({key: e.key, ok: true, changed: changed, "
+            "    title: (item.getField('title') || '').substring(0, 60)}); "
+            "} catch (err) { out.push({key: e.key, ok: false, error: String(err && err.message || err)}); } } "
+            "return out;"
+        )
+        return self.execute_js(js, wait_seconds=max(10, len(payload) // 2))
+
+    def add_child_note(self, item_key: str, note_html: str, *, library_id: int = 1) -> dict:
+        """Create a child note attached to a regular item via the JS bridge.
+
+        Args:
+            item_key: Parent regular item key.
+            note_html: Rendered HTML note content.
+            library_id: Target Zotero library ID.
+
+        Returns:
+            Bridge transport envelope with created note key, itemID, and parent title.
+        """
+        js = (
+            f"var key = {_js(item_key)}; var parent = Zotero.Items.getByLibraryAndKey({int(library_id)}, key); "
+            "if (!parent) { return {ok:false, code:'ITEM_NOT_FOUND', error:'Parent item not found: ' + key}; } "
+            "if (!parent.isRegularItem()) { return {ok:false, code:'NOT_REGULAR_ITEM', "
+            "  error:'Child notes can only be attached to top-level bibliographic items'}; } "
+            "var note = new Zotero.Item('note'); "
+            f"note.libraryID = {int(library_id)}; "
+            "note.parentItemID = parent.id; "
+            f"note.setNote({_js(note_html)}); "
+            "await note.saveTx(); "
+            "return {key: note.key, itemID: note.id, title: (parent.getField('title') || '').substring(0, 60)};"
+        )
+        return self.execute_js(js, wait_seconds=5)
+
     def trash_item(self, item_key: str, *, library_id: int = 1) -> dict:
         js = (
             f"var key = {_js(item_key)}; var item = Zotero.Items.getByLibraryAndKey({library_id}, key); "

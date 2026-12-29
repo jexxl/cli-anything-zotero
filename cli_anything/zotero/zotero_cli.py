@@ -870,6 +870,65 @@ def sync_command(ctx: click.Context) -> int:
     return emit_js(ctx, result, action="sync")
 
 
+@cli.command("batch")
+@click.argument("input_path", type=click.Path(allow_dash=True, dir_okay=False))
+@click.option(
+    "--op",
+    "default_op",
+    type=click.Choice(["tag", "update", "note", "add-doi", "add-pmid"]),
+    default=None,
+    help="Default operation for JSONL lines that omit 'op'.",
+)
+@click.option("--dry-run", is_flag=True, help="Validate every line and print parsed operations without modifying Zotero.")
+@click.option("--stop-on-error", is_flag=True, help="Stop at the first failed operation instead of continuing.")
+@click.option(
+    "--pdf-sources",
+    default="zotero,unpaywall,epmc,biorxiv,arxiv",
+    show_default=True,
+    help="Comma-separated PDF cascade sources for add-doi/add-pmid lines with fetch_pdf.",
+)
+@click.option("--jsonl-progress", is_flag=True, help="Print one JSON result line per operation as it completes.")
+@click.pass_context
+@_audited_write("batch")
+def batch_command(
+    ctx: click.Context,
+    input_path: str,
+    default_op: str | None,
+    dry_run: bool,
+    stop_on_error: bool,
+    pdf_sources: str,
+    jsonl_progress: bool,
+) -> int:
+    """Run multiple write operations from a JSONL file or stdin in one process."""
+    from cli_anything.zotero.core import batch as batch_mod
+    from cli_anything.zotero.core.results import exit_code_for
+
+    with click.open_file(input_path, "r", encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    base_dir = Path.cwd() if input_path == "-" else Path(input_path).expanduser().resolve().parent
+    ops, parse_errors = batch_mod.parse_lines(lines, default_op=default_op, base_dir=base_dir)
+    if parse_errors or dry_run:
+        payload = batch_mod.summarize([], parse_errors=parse_errors, dry_run=dry_run, ops=ops)
+        emit(ctx, payload)
+        return exit_code_for(payload)
+
+    def _progress(row: dict[str, Any]) -> None:
+        click.echo(json.dumps(row, ensure_ascii=False))
+
+    rows = batch_mod.run_batch(
+        ops,
+        runtime=current_runtime(ctx),
+        bridge=current_bridge(ctx),
+        library_id=current_library_id(ctx, default=True),
+        stop_on_error=stop_on_error,
+        pdf_sources=pdf_sources,
+        progress=_progress if jsonl_progress else None,
+    )
+    payload = batch_mod.summarize(rows)
+    emit(ctx, payload)
+    return exit_code_for(payload)
+
+
 @cli.group()
 def item() -> None:
     """Item inspection and rendering commands."""
@@ -1159,17 +1218,52 @@ def item_update_command(ctx: click.Context, item_key: str, fields: tuple[str, ..
 
 
 @item.command("tag")
-@click.argument("item_key")
+@click.argument("item_keys", nargs=-1)
+@click.option(
+    "--keys-from",
+    "keys_from",
+    type=click.Path(allow_dash=True, dir_okay=False),
+    default=None,
+    help="Read additional item keys from a file, one per line ('-' for stdin).",
+)
 @click.option("--add", "add_tags", multiple=True, help="Tag to add. Repeatable.")
 @click.option("--remove", "remove_tags", multiple=True, help="Tag to remove. Repeatable.")
 @click.pass_context
 @_audited_write("item_tag")
-def item_tag_command(ctx: click.Context, item_key: str, add_tags: tuple[str, ...], remove_tags: tuple[str, ...]) -> int:
-    """Add or remove tags on an existing Zotero item (via JS bridge)."""
+def item_tag_command(
+    ctx: click.Context,
+    item_keys: tuple[str, ...],
+    keys_from: str | None,
+    add_tags: tuple[str, ...],
+    remove_tags: tuple[str, ...],
+) -> int:
+    """Add or remove tags on one or more Zotero items (via JS bridge)."""
+    from cli_anything.zotero.core import batch as batch_mod
+    from cli_anything.zotero.core.results import exit_code_for
+
     if not add_tags and not remove_tags:
         raise click.ClickException("At least one --add or --remove tag is required.")
-    result = current_bridge(ctx).manage_tags(item_key, list(add_tags), list(remove_tags), library_id=current_library_id(ctx, default=True))
-    return emit_js(ctx, result, action="item_tag")
+    raw_keys = list(item_keys)
+    if keys_from:
+        with click.open_file(keys_from, "r", encoding="utf-8") as handle:
+            raw_keys.extend(handle.read().splitlines())
+    library_id = current_library_id(ctx, default=True)
+    if len(raw_keys) == 1 and not keys_from:
+        result = current_bridge(ctx).manage_tags(
+            raw_keys[0], list(add_tags), list(remove_tags), library_id=library_id
+        )
+        return emit_js(ctx, result, action="item_tag")
+    try:
+        keys = batch_mod.parse_keys(raw_keys)
+    except batch_mod.BatchLineError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not keys:
+        raise click.ClickException("Give at least one item key (as arguments or via --keys-from).")
+    payload = batch_mod.tag_items(
+        current_bridge(ctx), keys, list(add_tags), list(remove_tags), library_id=library_id
+    )
+    emit(ctx, payload)
+    return exit_code_for(payload)
 
 
 @item.command("export")

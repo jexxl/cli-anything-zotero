@@ -31,6 +31,8 @@ zotero-cli --json collection tree
 zotero-cli --json add doi "10.1038/s41586-024-07871-6" --collection COLLECTIONKEY
 zotero-cli --json item fetch-pdf ITEMKEY
 zotero-cli item export ITEMKEY --format bibtex
+zotero-cli --json item tag KEY1 KEY2 --add reviewed
+zotero-cli --json batch ops.jsonl --dry-run
 ```
 
 具体参数查 `zotero-cli <命令> --help`。供脚本或 AI 调用时使用 `--json`，检查退出码及返回的 `ok`、`status`；写操作记录可用 `zotero-cli audit tail` 查看。
