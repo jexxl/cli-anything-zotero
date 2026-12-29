@@ -2,18 +2,14 @@ from __future__ import annotations
 
 import html
 import os
-import random
 import re
-import shutil
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 
-KEY_ALPHABET = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
 NOTE_PREVIEW_LENGTH = 160
 _TAG_RE = re.compile(r"<[^>]+>")
 TRASH_MODES = ("exclude", "include", "only")
@@ -34,10 +30,6 @@ def connect_readonly(sqlite_path: Path | str) -> sqlite3.Connection:
     return connection
 
 
-def connect_writable(sqlite_path: Path | str) -> sqlite3.Connection:
-    raise RuntimeError("Direct writes to zotero.sqlite are disabled; use the Zotero JS Bridge")
-
-
 def _as_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
@@ -48,35 +40,6 @@ def _is_numeric_ref(value: Any) -> bool:
         return True
     except (TypeError, ValueError):
         return False
-
-
-def normalize_library_ref(library_ref: str | int) -> int:
-    text = str(library_ref).strip()
-    if not text:
-        raise RuntimeError("Library reference must not be empty")
-    upper = text.upper()
-    if upper.startswith("L") and upper[1:].isdigit():
-        return int(upper[1:])
-    if text.isdigit():
-        return int(text)
-    raise RuntimeError(f"Unsupported library reference: {library_ref}")
-
-
-def _timestamp_text() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def generate_object_key(length: int = 8) -> str:
-    chooser = random.SystemRandom()
-    return "".join(chooser.choice(KEY_ALPHABET) for _ in range(length))
-
-
-def backup_database(sqlite_path: Path | str) -> Path:
-    source = Path(sqlite_path).resolve()
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    backup = source.with_name(f"{source.stem}.backup-{timestamp}{source.suffix}")
-    shutil.copy2(source, backup)
-    return backup
 
 
 def note_html_to_text(note_html: str | None) -> str:
@@ -111,32 +74,6 @@ def fetch_libraries(sqlite_path: Path | str) -> list[dict[str, Any]]:
             """
         ).fetchall()
     return _as_dicts(rows)
-
-
-def resolve_library(sqlite_path: Path | str, ref: str | int) -> Optional[dict[str, Any]]:
-    library_id = normalize_library_ref(ref)
-    with closing(connect_readonly(sqlite_path)) as conn:
-        row = conn.execute(
-            """
-            SELECT l.libraryID, l.type, l.editable, l.filesEditable, l.version,
-                   l.storageVersion, l.lastSync, l.archived, g.groupID, g.name AS groupName
-            FROM libraries l
-            LEFT JOIN groups g ON g.libraryID = l.libraryID
-            WHERE l.libraryID = ?
-            """,
-            (library_id,),
-        ).fetchone()
-    return dict(row) if row else None
-
-
-def default_library_id(sqlite_path: Path | str) -> Optional[int]:
-    libraries = fetch_libraries(sqlite_path)
-    if not libraries:
-        return None
-    for library in libraries:
-        if library["type"] == "user":
-            return int(library["libraryID"])
-    return int(libraries[0]["libraryID"])
 
 
 def _trash_filter(mode: str) -> str:
@@ -175,68 +112,6 @@ def fetch_collections(sqlite_path: Path | str, library_id: int | None = None, *,
             (library_id, library_id),
         ).fetchall()
     return _as_dicts(rows)
-
-
-def find_collections(sqlite_path: Path | str, query: str, *, library_id: int | None = None, limit: int = 20, trash: str = "exclude") -> list[dict[str, Any]]:
-    _trash_filter(trash)
-    query = query.strip()
-    if not query:
-        return []
-    needle = query.lower()
-    like_query = f"%{needle}%"
-    prefix_query = f"{needle}%"
-    with closing(connect_readonly(sqlite_path)) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT
-                c.collectionID,
-                c.key,
-                c.collectionName,
-                c.parentCollectionID,
-                c.libraryID,
-                c.version,
-                COUNT(CASE WHEN ci.itemID IS NOT NULL AND di.itemID IS NULL THEN 1 END) AS activeItemCount,
-                COUNT(di.itemID) AS trashedItemCount,
-                {_count_for_trash(trash)} AS itemCount
-            FROM collections c
-            LEFT JOIN collectionItems ci ON ci.collectionID = c.collectionID
-            LEFT JOIN deletedItems di ON di.itemID = ci.itemID
-            WHERE (? IS NULL OR c.libraryID = ?) AND LOWER(c.collectionName) LIKE ?
-            GROUP BY c.collectionID, c.key, c.collectionName, c.parentCollectionID, c.libraryID, c.version
-            ORDER BY
-                CASE
-                    WHEN LOWER(c.collectionName) = ? THEN 0
-                    WHEN LOWER(c.collectionName) LIKE ? THEN 1
-                    ELSE 2
-                END,
-                INSTR(LOWER(c.collectionName), ?),
-                c.collectionName COLLATE NOCASE,
-                c.collectionID
-            LIMIT ?
-            """,
-            (library_id, library_id, like_query, needle, prefix_query, needle, int(limit)),
-        ).fetchall()
-    return _as_dicts(rows)
-
-
-def build_collection_tree(collections: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    by_id: dict[int, dict[str, Any]] = {}
-    roots: list[dict[str, Any]] = []
-    for collection in collections:
-        node = {**collection, "children": []}
-        by_id[int(collection["collectionID"])] = node
-    for collection in collections:
-        node = by_id[int(collection["collectionID"])]
-        parent_id = collection["parentCollectionID"]
-        if parent_id is None:
-            roots.append(node)
-            continue
-        parent = by_id.get(int(parent_id))
-        if parent is None:
-            roots.append(node)
-        else:
-            parent["children"].append(node)
-    return roots
 
 
 def _ambiguous_reference(ref: str | int, kind: str, rows: list[sqlite3.Row]) -> None:
@@ -282,24 +157,6 @@ def resolve_collection(sqlite_path: Path | str, ref: str | int, *, library_id: i
                 _ambiguous_reference(ref, "collection", rows)
             row = rows[0]
     return dict(row) if row else None
-
-
-def fetch_item_collections(sqlite_path: Path | str, ref: str | int) -> list[dict[str, Any]]:
-    item = resolve_item(sqlite_path, ref)
-    if not item:
-        return []
-    with closing(connect_readonly(sqlite_path)) as conn:
-        rows = conn.execute(
-            """
-            SELECT c.collectionID, c.key, c.collectionName, c.parentCollectionID, c.libraryID
-            FROM collectionItems ci
-            JOIN collections c ON c.collectionID = ci.collectionID
-            WHERE ci.itemID = ?
-            ORDER BY c.collectionName COLLATE NOCASE, c.collectionID
-            """,
-            (int(item["itemID"]),),
-        ).fetchall()
-    return _as_dicts(rows)
 
 
 def _fetch_item_fields(conn: sqlite3.Connection, item_id: int) -> dict[str, Any]:
@@ -591,16 +448,6 @@ def fetch_item_children(sqlite_path: Path | str, ref: str | int, *, trash: str =
     return fetch_items(sqlite_path, parent_item_id=int(item["itemID"]), trash=trash)
 
 
-def fetch_item_notes(sqlite_path: Path | str, ref: str | int, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    children = fetch_item_children(sqlite_path, ref, trash=trash)
-    return [child for child in children if child["typeName"] == "note"]
-
-
-def fetch_item_attachments(sqlite_path: Path | str, ref: str | int, *, trash: str = "exclude") -> list[dict[str, Any]]:
-    children = fetch_item_children(sqlite_path, ref, trash=trash)
-    return [child for child in children if child["typeName"] == "attachment"]
-
-
 def resolve_attachment_real_path(item: dict[str, Any], data_dir: Path | str) -> Optional[str]:
     raw_path = item.get("attachmentPath")
     if not raw_path:
@@ -713,133 +560,3 @@ def fetch_tag_items(sqlite_path: Path | str, tag_ref: str | int, library_id: int
     if tag_name is None:
         return []
     return fetch_items(sqlite_path, library_id=library_id, tag=tag_name, trash=trash)
-
-
-def create_collection_record(
-    sqlite_path: Path | str,
-    *,
-    name: str,
-    library_id: int,
-    parent_collection_id: int | None = None,
-) -> dict[str, Any]:
-    if not name.strip():
-        raise RuntimeError("Collection name must not be empty")
-    backup_path = backup_database(sqlite_path)
-    timestamp = _timestamp_text()
-    with closing(connect_writable(sqlite_path)) as conn:
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute(
-                """
-                INSERT INTO collections (
-                    collectionName,
-                    parentCollectionID,
-                    clientDateModified,
-                    libraryID,
-                    key,
-                    version,
-                    synced
-                )
-                VALUES (?, ?, ?, ?, ?, 0, 0)
-                """,
-                (name.strip(), parent_collection_id, timestamp, int(library_id), generate_object_key()),
-            )
-            collection_id = int(cursor.lastrowid)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    created = resolve_collection(sqlite_path, collection_id)
-    assert created is not None
-    created["backupPath"] = str(backup_path)
-    return created
-
-
-def add_item_to_collection_record(
-    sqlite_path: Path | str,
-    *,
-    item_id: int,
-    collection_id: int,
-) -> dict[str, Any]:
-    backup_path = backup_database(sqlite_path)
-    with closing(connect_writable(sqlite_path)) as conn:
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            existing = conn.execute(
-                "SELECT 1 FROM collectionItems WHERE collectionID = ? AND itemID = ?",
-                (int(collection_id), int(item_id)),
-            ).fetchone()
-            created = False
-            order_index = None
-            if not existing:
-                row = conn.execute(
-                    "SELECT COALESCE(MAX(orderIndex), -1) + 1 AS nextIndex FROM collectionItems WHERE collectionID = ?",
-                    (int(collection_id),),
-                ).fetchone()
-                order_index = int(row["nextIndex"]) if row else 0
-                conn.execute(
-                    "INSERT INTO collectionItems (collectionID, itemID, orderIndex) VALUES (?, ?, ?)",
-                    (int(collection_id), int(item_id), order_index),
-                )
-                created = True
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    return {
-        "backupPath": str(backup_path),
-        "created": created,
-        "collectionID": int(collection_id),
-        "itemID": int(item_id),
-        "orderIndex": order_index,
-    }
-
-
-def move_item_between_collections_record(
-    sqlite_path: Path | str,
-    *,
-    item_id: int,
-    target_collection_id: int,
-    source_collection_ids: list[int],
-) -> dict[str, Any]:
-    backup_path = backup_database(sqlite_path)
-    with closing(connect_writable(sqlite_path)) as conn:
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            existing = conn.execute(
-                "SELECT 1 FROM collectionItems WHERE collectionID = ? AND itemID = ?",
-                (int(target_collection_id), int(item_id)),
-            ).fetchone()
-            added_to_target = False
-            if not existing:
-                row = conn.execute(
-                    "SELECT COALESCE(MAX(orderIndex), -1) + 1 AS nextIndex FROM collectionItems WHERE collectionID = ?",
-                    (int(target_collection_id),),
-                ).fetchone()
-                next_index = int(row["nextIndex"]) if row else 0
-                conn.execute(
-                    "INSERT INTO collectionItems (collectionID, itemID, orderIndex) VALUES (?, ?, ?)",
-                    (int(target_collection_id), int(item_id), next_index),
-                )
-                added_to_target = True
-
-            removed = 0
-            for source_collection_id in source_collection_ids:
-                if int(source_collection_id) == int(target_collection_id):
-                    continue
-                cursor = conn.execute(
-                    "DELETE FROM collectionItems WHERE collectionID = ? AND itemID = ?",
-                    (int(source_collection_id), int(item_id)),
-                )
-                removed += int(cursor.rowcount)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    return {
-        "backupPath": str(backup_path),
-        "itemID": int(item_id),
-        "targetCollectionID": int(target_collection_id),
-        "removedCount": removed,
-        "addedToTarget": added_to_target,
-    }

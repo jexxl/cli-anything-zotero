@@ -163,7 +163,7 @@ class ZoteroFullE2E(unittest.TestCase):
                 return last
         return last
 
-    def test_sqlite_inventory_commands(self):
+    def test_inventory_commands(self):
         result = self.run_cli(["--json", "collection", "list"])
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("collectionName", result.stdout)
