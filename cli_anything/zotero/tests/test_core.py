@@ -137,6 +137,9 @@ class PathDiscoveryTests(unittest.TestCase):
                 zf.writestr('manifest.json', json.dumps({'version': '1.2.1'}))
             installed_bytes = installed_path.read_bytes()
             output_dir = env['profile_dir'] / 'cli-bridge'
+            output_dir.mkdir(parents=True, exist_ok=True)
+            stale_xpi = output_dir / 'cli-bridge-1.2.2.xpi'
+            stale_xpi.write_bytes(b'stale')
             xpi_path = zotero_paths.build_plugin_xpi(output_dir)
 
             with zipfile.ZipFile(xpi_path) as zf:
@@ -145,6 +148,7 @@ class PathDiscoveryTests(unittest.TestCase):
             zotero_app = manifest["applications"]["zotero"]
             self.assertEqual(manifest['version'], '1.3.0')
             self.assertEqual(xpi_path, output_dir / 'cli-bridge-1.3.0.xpi')
+            self.assertFalse(stale_xpi.exists())
             self.assertEqual(installed_path.read_bytes(), installed_bytes)
             self.assertEqual(zotero_paths.installed_plugin_version(env['profile_dir']), '1.2.1')
             self.assertEqual(zotero_paths.bundled_plugin_version(), '1.3.0')
@@ -156,6 +160,10 @@ class PathDiscoveryTests(unittest.TestCase):
                 zotero_app['update_url'],
                 'https://raw.githubusercontent.com/jexxl/cli-anything-zotero/main/update.json',
             )
+            update_manifest = Path(__file__).resolve().parents[3] / 'update.json'
+            self.assertTrue(update_manifest.is_file())
+            update_data = json.loads(update_manifest.read_text(encoding='utf-8'))
+            self.assertEqual(update_data['addons'][zotero_paths.PLUGIN_ADDON_ID]['updates'], [])
 
     def test_plugin_registration_and_disabled_flags(self):
         with tempfile.TemporaryDirectory() as tmpdir:

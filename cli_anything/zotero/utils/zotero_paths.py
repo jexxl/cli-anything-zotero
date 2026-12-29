@@ -408,6 +408,12 @@ def build_plugin_xpi(output_dir: Path) -> Path:
     with zipfile.ZipFile(xpi_path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(manifest, "manifest.json")
         zf.write(bootstrap, "bootstrap.js")
+    for candidate in output_dir.glob("cli-bridge-*.xpi"):
+        if candidate != xpi_path:
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
     return xpi_path
 
 
