@@ -151,7 +151,11 @@ class PathDiscoveryTests(unittest.TestCase):
             self.assertTrue(zotero_paths.plugin_update_available(env['profile_dir']))
             self.assertEqual(zotero_app['strict_min_version'], '11.0')
             self.assertEqual(zotero_app['strict_max_version'], '11.*')
-            self.assertNotIn('update_url', zotero_app)
+            # Zotero 11 Extension.sys.mjs rejects manifests without applications.zotero.update_url.
+            self.assertEqual(
+                zotero_app['update_url'],
+                'https://raw.githubusercontent.com/jexxl/cli-anything-zotero/main/update.json',
+            )
 
     def test_plugin_registration_and_disabled_flags(self):
         with tempfile.TemporaryDirectory() as tmpdir:
