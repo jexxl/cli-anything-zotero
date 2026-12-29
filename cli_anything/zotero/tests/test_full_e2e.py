@@ -62,7 +62,7 @@ def choose_regular_item() -> dict | None:
         return None
     items = catalog.list_items(RUNTIME, limit=50)
     for item in items:
-        if item["typeName"] not in {"attachment", "note"} and item.get("title"):
+        if item["typeName"] not in {"attachment", "note", "annotation"} and item.get("title"):
             return item
     return None
 
@@ -109,7 +109,11 @@ def choose_tag_name() -> str | None:
     if not HAS_LOCAL_DATA:
         return None
     tags = catalog.list_tags(RUNTIME)
-    return tags[0]["name"] if tags else None
+    # Tags attached only to attachments resolve to zero top-level items.
+    for tag in tags[:50]:
+        if catalog.tag_items(RUNTIME, tag["name"]):
+            return tag["name"]
+    return None
 
 
 SAMPLE_COLLECTION = choose_collection()
@@ -179,7 +183,8 @@ class ZoteroFullE2E(unittest.TestCase):
     def test_item_find_and_context_commands(self):
         assert SAMPLE_ITEM is not None
         title = SAMPLE_ITEM["title"]
-        query = title.split()[0]
+        # Use the longest word so searches stay selective on large libraries.
+        query = max(title.split(), key=len)
 
         item_find = self.run_cli(["--json", "item", "find", query, "--limit", "5"])
         self.assertEqual(item_find.returncode, 0, msg=item_find.stderr)

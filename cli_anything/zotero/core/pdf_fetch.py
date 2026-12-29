@@ -305,7 +305,7 @@ def fetch_pdf_for_item(
 
     # 2) OA cascade download + attach
     oa_sources = [s for s in sources if s != "zotero"]
-    path, dl_attempts = cascade_download_pdf(doi=doi or item_key, sources=oa_sources, timeout=download_timeout)
+    path, dl_attempts = cascade_download_pdf(doi=doi or None, sources=oa_sources, timeout=download_timeout)
     attempts.extend(dl_attempts)
     if not path:
         return result_payload(

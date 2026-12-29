@@ -43,7 +43,11 @@ _LOCALE = os.environ.get("ZOTERO_LOCALE", "en")
 
 def _js(value: Any) -> str:
     """Serialize Python values as JavaScript literals without hand escaping."""
-    return json.dumps(value, ensure_ascii=False)
+    return (
+        json.dumps(value, ensure_ascii=False)
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 _DELETION_STATE_JS = (
     "function deletionState(i) { "
@@ -707,12 +711,12 @@ class JSBridgeClient:
             f"  if (!parent) {{ return 'ERROR: attachment has no parent item'; }} "
             f"  item = parent; "
             f"}} "
-            f"var attIDs = item.getAttachments(); "
+            f"var attIDs = item.getAttachments(true); "
             f"var allAnnots = []; "
             f"for (var aid of attIDs) {{ "
             f"  var att = Zotero.Items.get(aid); "
-            f"  if (att && att.isPDFAttachment && att.isPDFAttachment()) {{ "
-            f"    try {{ var annots = att.getAnnotations(); "
+            f"  if (att && att.isFileAttachment && att.isFileAttachment()) {{ "
+            f"    try {{ var annots = att.getAnnotations(true); "
             f"      allAnnots = allAnnots.concat(annots.filter(a => {trash_filter}).map(a => ({{...deletionState(a), type: a.annotationType, "
             f"        text: (a.annotationText || '').substring(0, 200), "
             f"        comment: a.annotationComment || '', color: a.annotationColor || '', "
@@ -955,6 +959,7 @@ class JSBridgeClient:
         js = (
             f"var col = Zotero.Collections.getByLibraryAndKey({library_id}, {_js(collection_key)}); "
             "if (!col) return {ok:false, code:'COLLECTION_NOT_FOUND', error:'Collection not found'}; "
+            "if (col.deleted) return {ok:false, code:'ALREADY_TRASHED', error:'Collection is already in trash: ' + col.key}; "
             f"col.deleted = true; await col.saveTx({{deleteItems:{str(delete_items).lower()}}}); "
             "return {ok:true, action:'collection_trash', key:col.key, deleted:true};"
         )

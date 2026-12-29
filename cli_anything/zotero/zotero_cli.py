@@ -2415,6 +2415,29 @@ def dispatch(argv: list[str] | None = None, prog_name: str | None = None) -> int
     return int(result or 0)
 
 
+def _harden_std_streams() -> None:
+    """Prevent console encoding errors on non-UTF-8 stdout/stderr streams."""
+    import codecs
+    import os
+
+    chosen = bool(os.environ.get("PYTHONIOENCODING", "").strip())
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        encoding = getattr(stream, "encoding", None)
+        if reconfigure is None or not encoding:
+            continue
+        try:
+            if codecs.lookup(encoding).name == "utf-8":
+                continue
+            if chosen or stream.isatty():
+                reconfigure(errors="backslashreplace")
+            else:
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:
+            pass
+
+
 def entrypoint(argv: list[str] | None = None) -> int:
+    _harden_std_streams()
     return dispatch(argv, prog_name=sys.argv[0])
 

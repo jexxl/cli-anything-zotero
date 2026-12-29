@@ -188,3 +188,87 @@ def test_duplicates_fetch_items_js_public_api():
     assert second['year'] is None
     assert second['citationKey'] == 'orgAuto'
     assert second['citationKeyPinned'] is False
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+@pytest.mark.parametrize(('trash', 'expected'), [
+    ('exclude', ['active-file-note']),
+    ('include', ['active-file-note', 'trashed-file-note', 'note-on-trashed-file']),
+    ('only', ['trashed-file-note', 'note-on-trashed-file']),
+])
+def test_get_annotations_uses_file_attachments_and_trash_filter(trash, expected):
+    client = JSBridgeClient()
+    with mock.patch.object(client, 'execute_js') as execute:
+        client.get_annotations('PARENT01', trash=trash)
+    code = execute.call_args.args[0]
+    script = '''
+        const objects = {
+            1: {
+                id: 1, key: 'PARENT01', deleted: false, parentItemID: null,
+                isAttachment: () => false,
+                getAttachments: includeTrashed => {
+                    if (!includeTrashed) throw Error('Expected getAttachments(true)');
+                    return [2, 3, 4];
+                }
+            },
+            2: {
+                id: 2, deleted: false, parentItemID: 1,
+                isFileAttachment: () => true,
+                getAnnotations: includeTrashed => {
+                    if (!includeTrashed) throw Error('Expected getAnnotations(true)');
+                    return [
+                        {deleted: false, parentItemID: 2, annotationType: 'highlight', annotationText: 'active-file-note'},
+                        {deleted: true, parentItemID: 2, annotationType: 'highlight', annotationText: 'trashed-file-note'}
+                    ];
+                }
+            },
+            3: {
+                id: 3, deleted: false, parentItemID: 1,
+                isFileAttachment: () => false,
+                getAnnotations: () => { throw Error('Non-file attachment should be skipped'); }
+            },
+            4: {
+                id: 4, deleted: true, parentItemID: 1,
+                isFileAttachment: () => true,
+                getAnnotations: includeTrashed => {
+                    if (!includeTrashed) throw Error('Expected getAnnotations(true)');
+                    return [
+                        {deleted: false, parentItemID: 4, annotationType: 'note', annotationText: 'note-on-trashed-file'}
+                    ];
+                }
+            }
+        };
+        const Zotero = {
+            Items: {
+                get: id => objects[id] || null,
+                getByLibraryAndKey: (lib, key) => key === 'PARENT01' ? objects[1] : null
+            }
+        };
+    ''' + '\n(async () => {' + code + '''
+        })().then(res => console.log(JSON.stringify(res.annotations.map(a => a.text))))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+    '''
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == expected
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+def test_delete_collection_rejects_already_trashed():
+    client = JSBridgeClient()
+    with mock.patch.object(client, 'execute_js') as execute:
+        client.delete_collection('COLL0001', delete_items=True)
+    code = execute.call_args.args[0]
+    script = '''
+        let saved = false;
+        const col = {key: 'COLL0001', deleted: true, saveTx: async () => { saved = true; }};
+        const Zotero = {Collections: {getByLibraryAndKey: () => col}};
+        (async () => {''' + code + '''})()
+            .then(res => console.log(JSON.stringify({res, saved})))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+    '''
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload['res']['code'] == 'ALREADY_TRASHED'
+    assert payload['saved'] is False

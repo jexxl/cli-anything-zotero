@@ -55,16 +55,22 @@ def _decode_f32_vector(blob: bytes | str) -> list[float]:
 
 def _load_f32_vectors(conn: sqlite3.Connection, language: str = "all", exclude_key: str | None = None) -> list[tuple]:
     """Load float32 vectors with metadata from embeddings + vectors_f32 tables."""
-    lang_filter = f"AND e.language = '{language}'" if language != "all" else ""
-    key_filter = f"AND e.item_key != '{exclude_key}'" if exclude_key else ""
+    clauses = ["1=1"]
+    params: list[str] = []
+    if language != "all":
+        clauses.append("e.language = ?")
+        params.append(language)
+    if exclude_key:
+        clauses.append("e.item_key != ?")
+        params.append(exclude_key)
 
-    rows = conn.execute(
-        f"SELECT e.item_key, e.chunk_id, v.vector, e.chunk_text, e.language "
-        f"FROM vectors_f32 v "
-        f"JOIN embeddings e ON v.item_key = e.item_key AND v.chunk_id = e.chunk_id "
-        f"WHERE 1=1 {lang_filter} {key_filter}"
-    ).fetchall()
-    return rows
+    sql = (
+        "SELECT e.item_key, e.chunk_id, v.vector, e.chunk_text, e.language "
+        "FROM vectors_f32 v "
+        "JOIN embeddings e ON v.item_key = e.item_key AND v.chunk_id = e.chunk_id "
+        f"WHERE {' AND '.join(clauses)}"
+    )
+    return conn.execute(sql, params).fetchall()
 
 
 def _detect_language(text: str) -> str:

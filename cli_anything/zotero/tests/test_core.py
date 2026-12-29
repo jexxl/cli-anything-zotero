@@ -2173,11 +2173,13 @@ class WorkflowCoreTests(unittest.TestCase):
     def test_bridge_serializes_write_payloads_and_trash_lifecycle(self):
         client = jsbridge.JSBridgeClient(port=23119)
         response = {"ok": True, "data": {"ok": True}}
-        value = "quote ' slash \\ newline\n "
+        value = "quote ' slash \\ newline\n\u2028"
         with mock.patch.object(client, "execute_js", return_value=response) as execute:
             client.update_item_fields("REG12345", {"title": value}, item_type="book")
             update_code = execute.call_args.args[0]
-            self.assertIn(json.dumps(value, ensure_ascii=False), update_code)
+            self.assertIn(r"\u2028", update_code)
+            self.assertNotIn("\u2028", update_code)
+            self.assertIn(json.dumps("quote ' slash \\ newline\n", ensure_ascii=False)[:-1], update_code)
             self.assertIn('"itemType": "book"', update_code)
             self.assertLess(update_code.index("item.setType(typeID)"), update_code.index("item.setField(field, value)"))
             self.assertIn("Item types can only be changed between regular item types", update_code)
@@ -2203,8 +2205,84 @@ class WorkflowCoreTests(unittest.TestCase):
             self.assertIn("Zotero.Items.emptyTrash", execute.call_args.args[0])
             client.delete_collection("COLLAAAA", delete_items=True)
             self.assertIn("col.deleted = true", execute.call_args.args[0])
+            self.assertIn("if (col.deleted)", execute.call_args.args[0])
             self.assertIn("saveTx({deleteItems:true})", execute.call_args.args[0])
             self.assertNotIn("eraseTx", execute.call_args.args[0])
+
+    def test_harden_std_streams_handles_non_utf8_and_utf8(self):
+        from cli_anything.zotero import zotero_cli
+
+        class FakeStream:
+            def __init__(self, encoding, tty):
+                self.encoding = encoding
+                self._tty = tty
+                self.calls = []
+
+            def isatty(self):
+                return self._tty
+
+            def reconfigure(self, **kwargs):
+                self.calls.append(kwargs)
+
+        piped = FakeStream("cp1252", False)
+        tty = FakeStream("cp1252", True)
+        with (
+            mock.patch.object(zotero_cli.sys, "stdout", piped),
+            mock.patch.object(zotero_cli.sys, "stderr", tty),
+            mock.patch.dict("os.environ", {}, clear=False),
+        ):
+            import os
+
+            os.environ.pop("PYTHONIOENCODING", None)
+            zotero_cli._harden_std_streams()
+        self.assertEqual(piped.calls, [{"encoding": "utf-8", "errors": "backslashreplace"}])
+        self.assertEqual(tty.calls, [{"errors": "backslashreplace"}])
+
+        piped_chosen = FakeStream("cp1252", False)
+        utf8_stream = FakeStream("utf-8", False)
+        with (
+            mock.patch.object(zotero_cli.sys, "stdout", piped_chosen),
+            mock.patch.object(zotero_cli.sys, "stderr", utf8_stream),
+            mock.patch.dict("os.environ", {"PYTHONIOENCODING": "cp1252"}, clear=False),
+        ):
+            zotero_cli._harden_std_streams()
+        self.assertEqual(piped_chosen.calls, [{"errors": "backslashreplace"}])
+        self.assertEqual(utf8_stream.calls, [])
+
+    def test_fetch_pdf_does_not_pass_item_key_as_doi(self):
+        from cli_anything.zotero.core import pdf_fetch
+
+        class FakeBridge:
+            def find_pdf(self, *args, **kwargs):
+                return {"ok": True, "data": "NOT_FOUND: none"}
+
+        with (
+            mock.patch(
+                "cli_anything.zotero.core.catalog.get_item",
+                return_value={"key": "NOKEYDOI", "title": "No DOI", "DOI": "", "hasPdf": False},
+            ),
+            mock.patch.object(pdf_fetch, "cascade_download_pdf", return_value=(None, [])) as cascade,
+        ):
+            payload = pdf_fetch.fetch_pdf_for_item(self.runtime, FakeBridge(), "NOKEYDOI")
+        self.assertFalse(payload["ok"])
+        self.assertIsNone(cascade.call_args.kwargs["doi"])
+
+    def test_semantic_load_vectors_uses_bound_parameters(self):
+        from cli_anything.zotero.core import semantic
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE embeddings (item_key TEXT, chunk_id INTEGER, chunk_text TEXT, language TEXT)")
+            conn.execute("CREATE TABLE vectors_f32 (item_key TEXT, chunk_id INTEGER, vector BLOB)")
+            vec = semantic._encode_f32_vector([1.0, 0.0])
+            conn.execute("INSERT INTO embeddings VALUES (?, 0, 'hello', ?)", ("KEY1", "en"))
+            conn.execute("INSERT INTO vectors_f32 VALUES (?, 0, ?)", ("KEY1", vec))
+            conn.execute("INSERT INTO embeddings VALUES (?, 0, 'other', ?)", ("KEY2", "en' OR '1'='1"))
+            conn.execute("INSERT INTO vectors_f32 VALUES (?, 0, ?)", ("KEY2", vec))
+            rows = semantic._load_f32_vectors(conn, language="en' OR '1'='1", exclude_key="NO'MATCH")
+            self.assertEqual([row[0] for row in rows], ["KEY2"])
+        finally:
+            conn.close()
 
     def test_item_context_aggregates_exports_and_links(self):
         with mock.patch.object(self.runtime, "local_api_available", True):
