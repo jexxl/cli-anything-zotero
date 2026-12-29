@@ -494,7 +494,7 @@ def app_install_plugin(ctx: click.Context) -> int:
         "plugin_path": str(xpi_path),
         "message": (
             "Plugin .xpi created. Install manually in Zotero: "
-            "Tools > Add-ons > gear icon > Install Add-on From File, "
+            "Tools > Plugins > gear icon > Install Plugin From File, "
             f"then select: {xpi_path}. Restart Zotero so /cli-bridge/eval is active, "
             "then run: zotero-cli app plugin-status."
         ),
@@ -571,7 +571,10 @@ def app_plugin_status(ctx: click.Context) -> int:
     installed_version = zotero_paths.installed_plugin_version(profile_dir)
     bundled_version = zotero_paths.bundled_plugin_version()
     update_available = bool(installed_version and bundled_version and installed_version != bundled_version)
+    app_disabled = zotero_paths.plugin_app_disabled(profile_dir)
     active = current_bridge(ctx).bridge_endpoint_active()
+    # extensions.json can lag behind a plugin the user just switched on.
+    user_disabled = zotero_paths.plugin_user_disabled(profile_dir) and not active
     js_result = None
     js_ok = False
     js_error = None
@@ -583,6 +586,14 @@ def app_plugin_status(ctx: click.Context) -> int:
     next_step = "CLI Bridge is ready."
     if not installed:
         next_step = "Run: zotero-cli app install-plugin, restart Zotero, then rerun this command."
+    elif app_disabled:
+        next_step = (
+            f"Zotero {runtime.environment.version} disabled CLI Bridge {installed_version} as incompatible. "
+            "Run: zotero-cli app install-plugin, install the generated .xpi in Zotero "
+            "(Tools > Plugins > Install Plugin From File), then restart Zotero."
+        )
+    elif user_disabled:
+        next_step = "CLI Bridge is switched off in Zotero. Turn it on in Tools > Plugins, then rerun this command."
     elif update_available:
         next_step = "Run: zotero-cli app install-plugin, restart Zotero, then rerun this command."
     elif not active:
@@ -597,90 +608,16 @@ def app_plugin_status(ctx: click.Context) -> int:
             "installed_version": installed_version,
             "bundled_version": bundled_version,
             "update_available": update_available,
+            "app_disabled": app_disabled,
+            "user_disabled": user_disabled,
         },
         "bridge": {"endpoint_active": active, "js_ok": js_ok, "js_result": js_result, "js_error": js_error},
         "plugin_installed": installed,
         "endpoint_active": active,
         "profile_dir": str(profile_dir) if profile_dir else None,
-        "ready": bool(installed and not update_available and active and js_ok),
+        "ready": bool(installed and not update_available and not app_disabled and not user_disabled and active and js_ok),
         "next_step": next_step,
     })
-    return 0
-
-
-@app.command("check-update")
-@click.pass_context
-def app_check_update(ctx: click.Context) -> int:
-    """Check if a newer version is available on GitHub."""
-    import time
-    import urllib.request
-    from pathlib import Path
-
-    cache_dir = Path("~/.config/cli-anything-zotero").expanduser()
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_file = cache_dir / "update-check.json"
-
-    now = time.time()
-    # Read cache — skip network if checked within 24h
-    if cache_file.exists():
-        try:
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            if now - cached.get("checked_at", 0) < 86400:
-                if cached.get("update_available"):
-                    emit(ctx, {
-                        "update_available": True,
-                        "current_version": __version__,
-                        "latest_version": cached.get("latest_version", "unknown"),
-                        "message": f"Update available: {__version__} -> {cached['latest_version']}. "
-                                   f"Run: pip install -U https://github.com/PiaoyangGuohai1/cli-anything-zotero/archive/refs/heads/main.zip",
-                    })
-                    return 0
-                # No update
-                return 0
-        except Exception:
-            pass
-
-    # Fetch latest version from GitHub
-    try:
-        url = "https://raw.githubusercontent.com/PiaoyangGuohai1/cli-anything-zotero/main/cli_anything/zotero/__init__.py"
-        req = urllib.request.Request(url, headers={"User-Agent": "cli-anything-zotero"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            content = resp.read().decode("utf-8")
-        latest = "unknown"
-        for line in content.splitlines():
-            if line.startswith("__version__"):
-                latest = line.split("=", 1)[1].strip().strip("\"'")
-                break
-    except Exception:
-        # Network error — skip silently
-        return 0
-
-    update_available = latest != "unknown" and latest != __version__
-    cache_data = {
-        "checked_at": now,
-        "current_version": __version__,
-        "latest_version": latest,
-        "update_available": update_available,
-    }
-    try:
-        cache_file.write_text(json.dumps(cache_data), encoding="utf-8")
-    except Exception:
-        pass
-
-    if update_available:
-        emit(ctx, {
-            "update_available": True,
-            "current_version": __version__,
-            "latest_version": latest,
-            "message": f"Update available: {__version__} -> {latest}. "
-                       f"Run: pip install -U https://github.com/PiaoyangGuohai1/cli-anything-zotero/archive/refs/heads/main.zip",
-        })
-    else:
-        emit(ctx, {
-            "update_available": False,
-            "current_version": __version__,
-            "message": "You are on the latest version.",
-        })
     return 0
 
 

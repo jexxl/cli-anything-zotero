@@ -20,7 +20,10 @@ def run_doctor(runtime: RuntimeContext, bridge: JSBridgeClient) -> dict[str, Any
     update_available = bool(
         installed_version and bundled_version and installed_version != bundled_version
     )
+    app_disabled = zotero_paths.plugin_app_disabled(profile_dir)
     active = bridge.bridge_endpoint_active()
+    # extensions.json can lag behind a plugin the user just switched on.
+    user_disabled = zotero_paths.plugin_user_disabled(profile_dir) and not active
 
     js_ok = False
     js_error = None
@@ -68,12 +71,14 @@ def run_doctor(runtime: RuntimeContext, bridge: JSBridgeClient) -> dict[str, Any
             "configured": bool(runtime.environment.local_api_enabled_configured),
         },
         "plugin": {
-            "ok": bool(installed and not update_available),
+            "ok": bool(installed and not update_available and not app_disabled and not user_disabled),
             "xpi_installed": installed,
             "xpi_path": str(xpi_path) if xpi_path else None,
             "installed_version": installed_version,
             "bundled_version": bundled_version,
             "update_available": update_available,
+            "app_disabled": app_disabled,
+            "user_disabled": user_disabled,
         },
         "bridge": {
             "ok": bool(active and js_ok),
@@ -95,9 +100,19 @@ def run_doctor(runtime: RuntimeContext, bridge: JSBridgeClient) -> dict[str, Any
         )
     if not installed:
         next_steps.append("Install CLI Bridge: zotero-cli app install-plugin, then restart Zotero.")
+    elif app_disabled:
+        next_steps.append(
+            f"Zotero {runtime.environment.version} disabled CLI Bridge {installed_version} "
+            "as incompatible. Run: zotero-cli app install-plugin, install the generated .xpi "
+            "in Zotero (Tools > Plugins > Install Plugin From File), then restart Zotero."
+        )
+    elif user_disabled:
+        next_steps.append(
+            "CLI Bridge is switched off in Zotero. Turn it on in Tools > Plugins."
+        )
     elif update_available:
         next_steps.append(
-            f"Upgrade CLI Bridge {installed_version} → {bundled_version}: "
+            f"Upgrade CLI Bridge {installed_version} -> {bundled_version}: "
             "zotero-cli app install-plugin, then restart Zotero."
         )
     elif not active:
@@ -138,6 +153,17 @@ def plugin_version_warning(runtime: RuntimeContext) -> dict[str, Any] | None:
     profile_dir = runtime.environment.profile_dir
     installed = zotero_paths.installed_plugin_version(profile_dir)
     bundled = zotero_paths.bundled_plugin_version()
+    if zotero_paths.plugin_app_disabled(profile_dir):
+        return {
+            "warning": "plugin_incompatible",
+            "installed_version": installed,
+            "bundled_version": bundled,
+            "message": (
+                f"Zotero {runtime.environment.version} disabled CLI Bridge {installed}. "
+                "Run: zotero-cli app install-plugin, install the generated .xpi in Zotero "
+                "(Tools > Plugins > Install Plugin From File), then restart Zotero."
+            ),
+        }
     if installed and bundled and installed != bundled:
         return {
             "warning": "plugin_version_mismatch",

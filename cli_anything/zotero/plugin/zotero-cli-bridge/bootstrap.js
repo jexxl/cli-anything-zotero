@@ -4,7 +4,7 @@
  * so that external CLI tools can execute privileged JavaScript without GUI
  * automation (AppleScript / xdotool).
  *
- * Works on macOS, Windows, and Linux with Zotero 10.
+ * Works on macOS, Windows, and Linux with Zotero 11.
  */
 
 var cliBridgeEndpoint;

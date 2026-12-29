@@ -339,6 +339,54 @@ def installed_plugin_version(profile_dir: Path | None) -> str | None:
     return str(version) if version else None
 
 
+def plugin_registration(profile_dir: Path | None) -> dict | None:
+    """Return Zotero's extensions.json entry for CLI Bridge, or None.
+
+    Args:
+        profile_dir: Active Zotero profile directory.
+
+    Returns:
+        The matching addon entry dict from extensions.json, or None when the
+        plugin is not registered or the file cannot be read.
+    """
+    if profile_dir is None:
+        return None
+    try:
+        payload = json.loads((profile_dir / "extensions.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for addon in payload.get("addons") or []:
+        if isinstance(addon, dict) and addon.get("id") == PLUGIN_ADDON_ID:
+            return addon
+    return None
+
+
+def plugin_app_disabled(profile_dir: Path | None) -> bool:
+    """Return True when Zotero itself disabled the CLI Bridge plugin.
+
+    Args:
+        profile_dir: Active Zotero profile directory.
+
+    Returns:
+        True if extensions.json marks CLI Bridge with appDisabled.
+    """
+    entry = plugin_registration(profile_dir)
+    return bool(entry and entry.get("appDisabled"))
+
+
+def plugin_user_disabled(profile_dir: Path | None) -> bool:
+    """Return True when CLI Bridge is switched off in Zotero's Plugins window.
+
+    Args:
+        profile_dir: Active Zotero profile directory.
+
+    Returns:
+        True if extensions.json marks CLI Bridge with userDisabled.
+    """
+    entry = plugin_registration(profile_dir)
+    return bool(entry and entry.get("userDisabled"))
+
+
 def plugin_update_available(profile_dir: Path | None) -> bool:
     """Return True when the installed CLI Bridge version differs from the bundled one."""
     installed = installed_plugin_version(profile_dir)

@@ -1,3 +1,3 @@
 # Compatibility
 
-- Target Zotero 10 exclusively. Base implementation decisions, tests, and API research on Zotero 10 behavior.
+- Target Zotero 11 exclusively. Base implementation decisions, tests, and API research on Zotero 11 behavior.

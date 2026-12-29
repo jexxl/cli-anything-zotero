@@ -11,7 +11,7 @@ from cli_anything.zotero.core.jsbridge import JSBridgeClient
 @pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
 @pytest.mark.parametrize('kind', ['collection', 'item'])
 @pytest.mark.parametrize('count', [0, 1, 2])
-def test_catalog_reads_zotero_10_selection(kind, count):
+def test_catalog_reads_zotero_11_selection(kind, count):
     client = JSBridgeClient()
     with mock.patch.object(client, 'execute_js') as execute:
         client.catalog_read('selection', kind=kind)
@@ -31,6 +31,23 @@ def test_catalog_reads_zotero_10_selection(kind, count):
     result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == selected
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+def test_catalog_selection_handles_missing_library_window():
+    client = JSBridgeClient()
+    with mock.patch.object(client, 'execute_js') as execute:
+        client.catalog_read('selection', kind='item')
+    code = execute.call_args.args[0]
+    script = (
+        'const Zotero = {getActiveZoteroPane: () => null};\n'
+        '(async () => {' + code + '})()'
+        '.then(res => console.log(JSON.stringify(res)))'
+        '.catch(error => { console.error(error); process.exitCode = 1; });'
+    )
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {'ok': False, 'error': 'No active Zotero library window.'}
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')

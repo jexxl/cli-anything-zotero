@@ -1,10 +1,10 @@
 # cli-anything-zotero
 
-基于 [上游项目](https://github.com/PiaoyangGuohai1/cli-anything-zotero)，仅以 **Zotero 10** 为兼容目标。
+基于 [上游项目](https://github.com/PiaoyangGuohai1/cli-anything-zotero)，仅以 **Zotero 11** 为兼容目标。
 
 ## 安装与更新
 
-需要 Python 3.10+、uv 和运行中的 Zotero 10。在仓库根目录执行：
+需要 Python 3.10+、uv 和运行中的 Zotero 11。在仓库根目录执行：
 
 ```powershell
 uv tool install --editable .

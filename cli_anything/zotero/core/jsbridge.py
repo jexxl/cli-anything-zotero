@@ -9,7 +9,7 @@ Two transport modes (auto-selected):
    Zotero's "Run JavaScript" dialog. Used only when the plugin is not
    installed and the platform is macOS.
 
-Requirements: Zotero 10 running with the CLI Bridge plugin installed.
+Requirements: Zotero 11 running with the CLI Bridge plugin installed.
               Install via: zotero-cli app install-plugin
 
 Usage::

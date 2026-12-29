@@ -96,7 +96,7 @@ class PathDiscoveryTests(unittest.TestCase):
             )
             self.assertEqual(runtime_env.profile_dir, env["profile_dir"])
             self.assertEqual(runtime_env.data_dir, env["data_dir"])
-            self.assertEqual(runtime_env.version, '10.0.6')
+            self.assertEqual(runtime_env.version, '11.0')
 
     def test_build_environment_accepts_env_profile_dir_pointing_to_profile(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -143,14 +143,94 @@ class PathDiscoveryTests(unittest.TestCase):
                 manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
 
             zotero_app = manifest["applications"]["zotero"]
-            self.assertEqual(manifest['version'], '1.2.2')
-            self.assertEqual(xpi_path, output_dir / 'cli-bridge-1.2.2.xpi')
+            self.assertEqual(manifest['version'], '1.3.0')
+            self.assertEqual(xpi_path, output_dir / 'cli-bridge-1.3.0.xpi')
             self.assertEqual(installed_path.read_bytes(), installed_bytes)
             self.assertEqual(zotero_paths.installed_plugin_version(env['profile_dir']), '1.2.1')
-            self.assertEqual(zotero_paths.bundled_plugin_version(), '1.2.2')
+            self.assertEqual(zotero_paths.bundled_plugin_version(), '1.3.0')
             self.assertTrue(zotero_paths.plugin_update_available(env['profile_dir']))
-            self.assertEqual(zotero_app['strict_min_version'], '10.0')
-            self.assertEqual(zotero_app['strict_max_version'], '10.0.*')
+            self.assertEqual(zotero_app['strict_min_version'], '11.0')
+            self.assertEqual(zotero_app['strict_max_version'], '11.*')
+            self.assertNotIn('update_url', zotero_app)
+
+    def test_plugin_registration_and_disabled_flags(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = create_sample_environment(Path(tmpdir))
+            profile_dir = env['profile_dir']
+            self.assertIsNone(zotero_paths.plugin_registration(profile_dir))
+            self.assertFalse(zotero_paths.plugin_app_disabled(profile_dir))
+            self.assertFalse(zotero_paths.plugin_user_disabled(profile_dir))
+
+            (profile_dir / 'extensions.json').write_text('not json', encoding='utf-8')
+            self.assertIsNone(zotero_paths.plugin_registration(profile_dir))
+
+            ext_payload = {
+                'addons': [
+                    {'id': 'other@example.com', 'appDisabled': True, 'userDisabled': True},
+                    {'id': zotero_paths.PLUGIN_ADDON_ID, 'appDisabled': True, 'userDisabled': False},
+                ]
+            }
+            (profile_dir / 'extensions.json').write_text(json.dumps(ext_payload), encoding='utf-8')
+            self.assertEqual(zotero_paths.plugin_registration(profile_dir)['id'], zotero_paths.PLUGIN_ADDON_ID)
+            self.assertTrue(zotero_paths.plugin_app_disabled(profile_dir))
+            self.assertFalse(zotero_paths.plugin_user_disabled(profile_dir))
+
+            ext_payload['addons'][1] = {'id': zotero_paths.PLUGIN_ADDON_ID, 'appDisabled': False, 'userDisabled': True}
+            (profile_dir / 'extensions.json').write_text(json.dumps(ext_payload), encoding='utf-8')
+            self.assertFalse(zotero_paths.plugin_app_disabled(profile_dir))
+            self.assertTrue(zotero_paths.plugin_user_disabled(profile_dir))
+
+    def test_doctor_surfaces_app_disabled_and_user_disabled(self):
+        from cli_anything.zotero.core import doctor as doctor_mod
+
+        class FakeBridge:
+            def __init__(self, active=False):
+                self._active = active
+
+            def bridge_endpoint_active(self):
+                return self._active
+
+            def execute_js_http_required(self, *args, **kwargs):
+                return {'ok': True, 'data': {'ok': True, 'value': 'cli-bridge-ok', 'version': '11.0'}}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = create_sample_environment(Path(tmpdir))
+            profile_dir = env['profile_dir']
+            xpi = zotero_paths.plugin_xpi_path(profile_dir)
+            xpi.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(xpi, 'w') as zf:
+                zf.writestr('manifest.json', json.dumps({'version': zotero_paths.bundled_plugin_version()}))
+            runtime = discovery.build_runtime_context(
+                data_dir=str(env['data_dir']),
+                profile_dir=str(profile_dir),
+                executable=str(env['executable']),
+            )
+
+            (profile_dir / 'extensions.json').write_text(
+                json.dumps({'addons': [{'id': zotero_paths.PLUGIN_ADDON_ID, 'appDisabled': True, 'userDisabled': False}]}),
+                encoding='utf-8',
+            )
+            payload = doctor_mod.run_doctor(runtime, FakeBridge(active=False))
+            self.assertFalse(payload['ready'])
+            self.assertFalse(payload['checks']['plugin']['ok'])
+            self.assertTrue(payload['checks']['plugin']['app_disabled'])
+            self.assertFalse(payload['checks']['plugin']['user_disabled'])
+            self.assertTrue(any('disabled CLI Bridge' in s for s in payload['next_steps']))
+            warning = doctor_mod.plugin_version_warning(runtime)
+            self.assertEqual(warning['warning'], 'plugin_incompatible')
+
+            (profile_dir / 'extensions.json').write_text(
+                json.dumps({'addons': [{'id': zotero_paths.PLUGIN_ADDON_ID, 'appDisabled': False, 'userDisabled': True}]}),
+                encoding='utf-8',
+            )
+            payload_user = doctor_mod.run_doctor(runtime, FakeBridge(active=False))
+            self.assertFalse(payload_user['checks']['plugin']['ok'])
+            self.assertTrue(payload_user['checks']['plugin']['user_disabled'])
+            self.assertTrue(any('switched off' in s for s in payload_user['next_steps']))
+
+            payload_lag = doctor_mod.run_doctor(runtime, FakeBridge(active=True))
+            self.assertFalse(payload_lag['checks']['plugin']['user_disabled'])
+            self.assertTrue(payload_lag['checks']['plugin']['ok'])
 
     def test_find_executable_returns_none_when_unresolved(self):
         with mock.patch.dict("os.environ", {}, clear=True):

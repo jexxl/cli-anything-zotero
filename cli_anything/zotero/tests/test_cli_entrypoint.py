@@ -369,6 +369,45 @@ class CliEntrypointTests(unittest.TestCase):
                 else:
                     bridge.execute_js.assert_not_called()
                     self.assertIn('Install manually', payload['message'])
+                    self.assertIn('Tools > Plugins', payload['message'])
+
+    def test_app_check_update_is_removed(self):
+        help_result = self.run_cli(['app', '--help'])
+        self.assertEqual(help_result.returncode, 0, msg=help_result.stderr)
+        self.assertNotIn('check-update', help_result.stdout)
+
+        call_result = self.run_cli(['app', 'check-update'])
+        self.assertNotEqual(call_result.returncode, 0)
+
+    def test_app_plugin_status_reports_disabled_flags(self):
+        import zipfile
+
+        profile_dir = self.env_paths['profile_dir']
+        xpi = profile_dir / 'extensions' / 'cli-bridge@cli-anything.dev.xpi'
+        xpi.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(xpi, 'w') as zf:
+            zf.writestr('manifest.json', json.dumps({'version': '1.3.0'}))
+
+        bridge = mock.Mock()
+        bridge.bridge_endpoint_active.return_value = False
+        for app_disabled, user_disabled, phrase in (
+            (True, False, 'disabled CLI Bridge'),
+            (False, True, 'switched off'),
+        ):
+            with self.subTest(app_disabled=app_disabled, user_disabled=user_disabled), mock.patch(
+                'cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge
+            ):
+                (profile_dir / 'extensions.json').write_text(
+                    json.dumps({'addons': [{'id': 'cli-bridge@cli-anything.dev', 'appDisabled': app_disabled, 'userDisabled': user_disabled}]}),
+                    encoding='utf-8',
+                )
+                result = self.run_cli(['--json', 'app', 'plugin-status'])
+                self.assertEqual(result.returncode, 0, msg=result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertFalse(payload['ready'])
+                self.assertEqual(payload['plugin']['app_disabled'], app_disabled)
+                self.assertEqual(payload['plugin']['user_disabled'], user_disabled)
+                self.assertIn(phrase, payload['next_step'])
 
     def test_docx_doctor_reports_optional_requirements(self):
         result = self.run_cli(["--json", "docx", "doctor"])
