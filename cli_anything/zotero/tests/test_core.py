@@ -1764,6 +1764,152 @@ class ImportCoreTests(unittest.TestCase):
         self.assertIn("Zotero.Items.merge(keep, others)", calls[1])
         self.assertNotIn("deleted = true", calls[1])
 
+    def test_duplicates_normalizers_and_clustering(self):
+        from cli_anything.zotero.core import duplicates, hygiene
+
+        self.assertEqual(
+            duplicates.normalize_title(r"Ni\~{n}o's <i>Model</i> for {Caf\'e} Studies"),
+            "ninos model for cafe studies",
+        )
+        self.assertEqual(
+            duplicates.normalize_doi("https://doi.org/https://doi.org/10.1000/ABC.123)."),
+            "10.1000/abc.123",
+        )
+        self.assertEqual(
+            imports_mod.normalize_doi("https://doi.org/https://doi.org/10.48550/arXiv.2602.02093."),
+            "10.48550/arXiv.2602.02093",
+        )
+        self.assertFalse(duplicates.looks_like_doi("not-a-doi"))
+
+        records = [
+            {
+                "key": "ITEM0001",
+                "title": "Transitive Paper Title",
+                "DOI": "https://doi.org/10.1000/trans",
+                "creators": ["Smith"],
+                "year": 2024,
+                "numAttachments": 0,
+                "numPdfAttachments": 0,
+                "citationKey": "smith2024a",
+                "citationKeyPinned": True,
+            },
+            {
+                "key": "ITEM0002",
+                "title": "Different Preprint Title",
+                "DOI": "https://doi.org/https://doi.org/10.1000/trans",
+                "creators": ["Smith"],
+                "year": 2023,
+                "numAttachments": 2,
+                "numPdfAttachments": 1,
+                "citationKey": "smith2023b",
+                "citationKeyPinned": True,
+            },
+            {
+                "key": "ITEM0003",
+                "title": "Transitive Paper Title!",
+                "DOI": "",
+                "creators": ["Smith"],
+                "year": 2025,
+                "numAttachments": 1,
+                "numPdfAttachments": 1,
+                "citationKey": "smith2025",
+                "citationKeyPinned": False,
+            },
+            {
+                "key": "NOAUTH01",
+                "title": "Same Title No Creator",
+                "DOI": "",
+                "creators": [],
+                "year": 2024,
+            },
+            {
+                "key": "NOAUTH02",
+                "title": "Same Title No Creator",
+                "DOI": "",
+                "creators": [],
+                "year": 2024,
+            },
+        ]
+        clusters_tol1 = duplicates.cluster_records(records, year_tolerance=1)
+        self.assertEqual(len(clusters_tol1), 1)
+        cluster = clusters_tol1[0]
+        self.assertEqual(cluster["count"], 3)
+        self.assertTrue(cluster["citation_key_conflict"])
+        self.assertEqual(cluster["pinned_citation_keys"], ["smith2023b", "smith2024a"])
+        self.assertEqual(cluster["keep_suggestion"], "ITEM0002")
+        self.assertEqual(cluster["match_reason"], ["doi", "title+creator+year"])
+
+        clusters_tol0 = duplicates.cluster_records(records, year_tolerance=0)
+        self.assertEqual(clusters_tol0[0]["count"], 2)
+
+        hygiene_zotero = hygiene.find_duplicates(self.runtime, by="zotero")
+        self.assertFalse(hygiene_zotero["ok"])
+        self.assertEqual(hygiene_zotero["code"], "USE_BRIDGE")
+
+    def test_duplicates_find_fails_loudly_and_reports_clusters(self):
+        from cli_anything.zotero.core import duplicates
+
+        class FakeBridge:
+            def __init__(self, response):
+                self._response = response
+
+            def execute_js(self, code, **kwargs):
+                if isinstance(self._response, Exception):
+                    raise self._response
+                return self._response
+
+        self.assertEqual(
+            duplicates.find_duplicates(FakeBridge(RuntimeError("boom")))["code"],
+            "BRIDGE_ERROR",
+        )
+        self.assertEqual(
+            duplicates.find_duplicates(FakeBridge({"ok": False, "error": "down"}))["code"],
+            "BRIDGE_ERROR",
+        )
+        self.assertEqual(
+            duplicates.find_duplicates(FakeBridge({"ok": True, "data": "bad"}))["code"],
+            "BRIDGE_BAD_PAYLOAD",
+        )
+        empty_scan = duplicates.find_duplicates(
+            FakeBridge(
+                {
+                    "ok": True,
+                    "data": {
+                        "ok": True,
+                        "scanned": 0,
+                        "libraryTopLevel": 10,
+                        "libraryAllItems": 15,
+                        "items": [],
+                    },
+                }
+            )
+        )
+        self.assertFalse(empty_scan["ok"])
+        self.assertEqual(empty_scan["code"], "EMPTY_SCAN")
+
+        ok_payload = duplicates.find_duplicates(
+            FakeBridge(
+                {
+                    "ok": True,
+                    "data": {
+                        "ok": True,
+                        "scanned": 2,
+                        "libraryTopLevel": 2,
+                        "libraryAllItems": 2,
+                        "bbt": True,
+                        "items": [
+                            {"key": "DUP00001", "title": "Paper A", "DOI": "10.1000/a", "creators": ["Doe"], "year": 2024},
+                            {"key": "DUP00002", "title": "Paper A", "DOI": "https://doi.org/10.1000/a", "creators": ["Doe"], "year": 2024},
+                        ],
+                    },
+                }
+            )
+        )
+        self.assertTrue(ok_payload["ok"])
+        self.assertEqual(ok_payload["group_count"], 1)
+        self.assertEqual(ok_payload["count"], 2)
+        self.assertEqual(ok_payload["groups"][0]["setID"], 1)
+
     def test_docx_cite_rejects_bad_mode(self):
         from cli_anything.zotero.core import docx_pipeline
 

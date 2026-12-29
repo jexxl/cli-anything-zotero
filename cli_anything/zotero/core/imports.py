@@ -648,12 +648,17 @@ _BIBTEX_ENTRY_RE = re.compile(r"(?m)^\s*@\w+\s*\{")
 
 
 def normalize_doi(doi: str) -> str:
-    """Strip URL prefixes and trailing punctuation from a DOI string."""
+    """Extract a bare DOI while preserving case, or strip resolver prefixes."""
     text = (doi or "").strip()
-    text = re.sub(r"^https?://(dx\.)?doi\.org/", "", text, flags=re.I)
-    text = re.sub(r"^doi:\s*", "", text, flags=re.I)
-    text = text.strip().rstrip(" .),;")
-    return text
+    if not text:
+        return ""
+    match = _DOI_RE.search(text)
+    if match:
+        text = match.group(0)
+    else:
+        text = re.sub(r"^https?://(dx\.)?doi\.org/", "", text, flags=re.I)
+        text = re.sub(r"^doi:\s*", "", text, flags=re.I)
+    return text.strip().rstrip(" .),;")
 
 
 def _count_bibtex_entries(content: str) -> int:

@@ -409,6 +409,45 @@ class CliEntrypointTests(unittest.TestCase):
                 self.assertEqual(payload['plugin']['user_disabled'], user_disabled)
                 self.assertIn(phrase, payload['next_step'])
 
+    def test_item_duplicates_defaults_to_zotero_and_propagates_errors(self):
+        help_result = self.run_cli(['item', 'duplicates', '--help'])
+        self.assertEqual(help_result.returncode, 0, msg=help_result.stderr)
+        self.assertIn('--year-tolerance', help_result.stdout)
+        self.assertIn('zotero', help_result.stdout)
+
+        bridge = mock.Mock()
+        bridge.find_duplicates.return_value = {
+            'action': 'item_duplicates',
+            'ok': True,
+            'status': 'success',
+            'code': 'OK',
+            'by': 'zotero',
+            'count': 0,
+            'group_count': 0,
+            'items': [],
+            'groups': [],
+        }
+        with mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge):
+            ok_result = self.run_cli(['--json', 'item', 'duplicates', '--year-tolerance', '0', '--limit', '10'])
+        self.assertEqual(ok_result.returncode, 0, msg=ok_result.stderr)
+        bridge.find_duplicates.assert_called_once_with(limit=10, library_id=1, year_tolerance=0)
+
+        bridge.find_duplicates.return_value = {
+            'action': 'item_duplicates',
+            'ok': False,
+            'status': 'error',
+            'code': 'EMPTY_SCAN',
+            'error': 'empty scan',
+        }
+        with (
+            mock.patch('cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge),
+            mock.patch('cli_anything.zotero.zotero_cli.current_library_id', return_value=1),
+            mock.patch('click.echo') as echo,
+        ):
+            err_code = dispatch(['--json', 'item', 'duplicates'])
+        self.assertEqual(err_code, 1)
+        self.assertEqual(json.loads(echo.call_args.args[0])['code'], 'EMPTY_SCAN')
+
     def test_docx_doctor_reports_optional_requirements(self):
         result = self.run_cli(["--json", "docx", "doctor"])
 

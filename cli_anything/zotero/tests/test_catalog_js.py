@@ -107,3 +107,84 @@ def test_catalog_reads_mixed_item_types(params, expected):
     result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == expected
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+def test_duplicates_fetch_items_js_public_api():
+    from cli_anything.zotero.core import duplicates
+
+    code = duplicates.fetch_items_js(1)
+    script = '''
+        const attPdf = {deleted: false, attachmentContentType: 'application/pdf'};
+        const attTrashed = {deleted: true, attachmentContentType: 'application/pdf'};
+        const attOther = {deleted: false, attachmentContentType: 'text/html'};
+        const attachments = {10: attPdf, 11: attTrashed, 12: attOther};
+        const items = [
+            {
+                id: 1, key: 'REG00001', itemType: 'journalArticle', deleted: false,
+                isRegularItem: () => true,
+                getCreators: () => [{lastName: 'Smith'}],
+                getAttachments: () => [10, 11, 12],
+                getField: field => ({
+                    title: 'Alpha',
+                    DOI: '',
+                    date: 'ca. 1995-1996',
+                    extra: 'DOI: 10.1000/extra\\nCitation Key: smith1995'
+                }[field] || '')
+            },
+            {
+                id: 2, key: 'DEL00001', itemType: 'journalArticle', deleted: true,
+                isRegularItem: () => true
+            },
+            {
+                id: 3, key: 'ATT00001', itemType: 'attachment', deleted: false,
+                isRegularItem: () => false
+            },
+            {
+                id: 4, key: 'BBT00001', itemType: 'journalArticle', deleted: false,
+                isRegularItem: () => true,
+                getCreators: () => [{name: 'Org Name'}],
+                getAttachments: () => [],
+                getField: field => ({
+                    title: 'Beta',
+                    DOI: '10.1000/beta',
+                    date: '429 BCE',
+                    extra: ''
+                }[field] || '')
+            }
+        ];
+        const Zotero = {
+            Items: {
+                getAll: async (lib, onlyTopLevel) => onlyTopLevel ? items : items.concat(Object.values(attachments)),
+                get: id => attachments[id] || null
+            },
+            Date: {
+                strToDate: val => val.includes('1995') ? {year: '1995'} : {year: 'not-a-year'}
+            },
+            BetterBibTeX: {
+                KeyManager: {
+                    get: id => id === 4 ? {citationKey: 'orgAuto'} : null
+                }
+            }
+        };
+    ''' + '\n(async () => {' + code + '''
+        })().then(res => console.log(JSON.stringify(res)))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+    '''
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload['ok'] is True
+    assert payload['scanned'] == 2
+    assert payload['libraryTopLevel'] == 4
+    assert payload['bbt'] is True
+    first, second = payload['items']
+    assert first['DOI'] == '10.1000/extra'
+    assert first['year'] == 1995
+    assert first['numAttachments'] == 3
+    assert first['numPdfAttachments'] == 1
+    assert first['citationKey'] == 'smith1995'
+    assert first['citationKeyPinned'] is True
+    assert second['year'] is None
+    assert second['citationKey'] == 'orgAuto'
+    assert second['citationKeyPinned'] is False

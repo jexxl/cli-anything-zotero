@@ -677,19 +677,24 @@ class JSBridgeClient:
         )
         return self.execute_js(js, wait_seconds=30)
 
-    def find_duplicates(self, *, limit: int = 50, library_id: int = 1) -> dict:
-        js = (
-            f"try {{ var dup = new Zotero.Duplicates({library_id}); "
-            f"await dup._findDuplicates(); "
-            f"var map = dup.getSetItemsByItemID(); "
-            f"var itemIDs = Object.keys(map).map(Number).filter(Boolean); "
-            f"var items = itemIDs.map(id => Zotero.Items.get(id)).filter(i => i && !i.deleted && !i.isAttachment() && !i.isNote()); "
-            f"return {{count: items.length, items: items.slice(0, {limit}).map(i => ({{key: i.key, "
-            f"title: i.getField('title').substring(0,80), date: i.getField('date'), "
-            f"setID: map[i.id]}}))}}; "
-            f"}} catch(e) {{ return {{error: e.message, count: 0, items: []}}; }}"
+    def find_duplicates(
+        self,
+        *,
+        limit: int = 50,
+        library_id: int = 1,
+        year_tolerance: int = 1,
+        timeout: int = 60,
+    ) -> dict:
+        """Find duplicate clusters using public Zotero APIs only."""
+        from cli_anything.zotero.core import duplicates as duplicates_mod
+
+        return duplicates_mod.find_duplicates(
+            self,
+            library_id=library_id,
+            limit=limit,
+            year_tolerance=year_tolerance,
+            timeout=timeout,
         )
-        return self.execute_js(js, wait_seconds=10)
 
     def get_annotations(self, item_key: str, *, library_id: int = 1, trash: str = "exclude") -> dict:
         trash_filter = _trash_js(trash, "a")

@@ -3,26 +3,16 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import defaultdict
 from typing import Any
 
 from cli_anything.zotero.core import catalog
+from cli_anything.zotero.core.duplicates import (
+    looks_like_doi,
+    normalize_doi as _norm_doi,
+    normalize_title as _norm_title,
+)
 from cli_anything.zotero.core.results import result_payload
-
-
-def _norm_doi(value: str | None) -> str:
-    text = (value or "").strip().lower()
-    text = re.sub(r"^https?://(dx\.)?doi\.org/", "", text)
-    text = re.sub(r"^doi:\s*", "", text)
-    return text.rstrip(" .),;")
-
-
-def _norm_title(value: str | None) -> str:
-    text = (value or "").strip().lower()
-    text = re.sub(r"\s+", " ", text)
-    text = re.sub(r"[^\w\s]", "", text)
-    return text
 
 
 def find_duplicates(
@@ -43,14 +33,13 @@ def find_duplicates(
         )
 
     if by == "zotero":
-        # Caller should use bridge.find_duplicates; this is a placeholder envelope
         return result_payload(
             action="item_duplicates",
-            ok=True,
-            status="success",
+            ok=False,
+            status="error",
             code="USE_BRIDGE",
             by="zotero",
-            message="Use bridge Zotero.Duplicates via item duplicates --by zotero",
+            error="The 'zotero' duplicate strategy requires the JS bridge (bridge.find_duplicates).",
         )
 
     items = catalog.list_items(runtime, library_id=library_id)
@@ -60,7 +49,7 @@ def find_duplicates(
             continue
         if by == "doi":
             key = _norm_doi(item.get("DOI") or "")
-            if not key:
+            if not key or not looks_like_doi(key):
                 continue
         else:
             key = _norm_title(item.get("title") or "")
@@ -80,9 +69,7 @@ def find_duplicates(
     for key, members in groups.items():
         if len(members) < 2:
             continue
-        # prefer keep candidate with PDF then newest dateAdded proxy
-        members_sorted = sorted(members, key=lambda m: (not m.get("hasPdf"), m.get("date") or ""), reverse=False)
-        # hasPdf True first: not hasPdf False sorts after True if reverse False with (not hasPdf)
+        # Prefer keep candidate with PDF, then earliest date.
         members_sorted = sorted(members, key=lambda m: (0 if m.get("hasPdf") else 1, m.get("date") or ""))
         dup_groups.append(
             {

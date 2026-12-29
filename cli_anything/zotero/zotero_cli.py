@@ -1404,38 +1404,38 @@ def item_erase_command(ctx: click.Context, item_key: str, confirm: bool) -> int:
     "--by",
     "by",
     type=click.Choice(["doi", "title", "zotero"]),
-    default="doi",
+    default="zotero",
     show_default=True,
-    help="Duplicate matching strategy.",
+    help="Duplicate matching strategy ('zotero' clusters via live bridge on DOI plus title, creator, and year).",
 )
 @click.option("--limit", default=50, show_default=True, type=int, help="Maximum number of duplicate groups/items.")
+@click.option(
+    "--year-tolerance",
+    default=1,
+    show_default=True,
+    type=int,
+    help="Maximum year difference allowed for title matches under --by zotero.",
+)
 @click.pass_context
-def item_duplicates_command(ctx: click.Context, by: str, limit: int) -> int:
-    """Find duplicate items by DOI/title, or with Zotero's native detector."""
+def item_duplicates_command(ctx: click.Context, by: str, limit: int, year_tolerance: int) -> int:
+    """Find duplicate items via public bridge clustering, DOI, or title."""
     from cli_anything.zotero.core import hygiene
     from cli_anything.zotero.core.results import exit_code_for
 
+    library_id = current_library_id(ctx, default=True)
     if by == "zotero":
-        result = current_bridge(ctx).find_duplicates(limit=limit, library_id=current_library_id(ctx, default=True))
-        data = result.get("data") if result.get("ok") else None
-        if isinstance(data, dict) and "error" in data and data.get("count", 0) == 0:
-            payload = {
-                "action": "item_duplicates",
-                "ok": False,
-                "status": "error",
-                "code": "ZOTERO_DUP_FAILED",
-                "by": "zotero",
-                "error": data.get("error"),
-            }
-            emit(ctx, payload)
-            return 1
-        emit(ctx, data if data is not None else result)
-        return 0 if result.get("ok") else 1
+        payload = current_bridge(ctx).find_duplicates(
+            limit=limit,
+            library_id=library_id,
+            year_tolerance=year_tolerance,
+        )
+        emit(ctx, payload)
+        return exit_code_for(payload)
 
     payload = hygiene.find_duplicates(
         current_runtime(ctx),
         by=by,
-        library_id=current_library_id(ctx, default=True),
+        library_id=library_id,
         limit=limit,
     )
     emit(ctx, payload)
