@@ -9,7 +9,7 @@ Two transport modes (auto-selected):
    Zotero's "Run JavaScript" dialog. Used only when the plugin is not
    installed and the platform is macOS.
 
-Requirements: Zotero 7+ running with the CLI Bridge plugin installed.
+Requirements: Zotero 10 running with the CLI Bridge plugin installed.
               Install via: zotero-cli app install-plugin
 
 Usage::
@@ -412,7 +412,7 @@ class JSBridgeClient:
             if (input.operation === 'selection') {
                 var pane = Zotero.getActiveZoteroPane();
                 if (!pane) return {ok:false, error:'No active Zotero library window.'};
-                var selected = input.kind === 'item' ? pane.getSelectedItems() : [pane.getSelectedCollection()];
+                var selected = input.kind === 'item' ? pane.getSelectedItems() : pane.getSelectedCollections();
                 return selected.filter(Boolean).map(o => ({key:o.key, libraryID:o.libraryID}));
             }
             if (input.operation === 'libraries') {

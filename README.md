@@ -1,10 +1,10 @@
 # cli-anything-zotero
 
-基于 [上游项目](https://github.com/PiaoyangGuohai1/cli-anything-zotero)，仅以 **Zotero 9** 为兼容目标。
+基于 [上游项目](https://github.com/PiaoyangGuohai1/cli-anything-zotero)，仅以 **Zotero 10** 为兼容目标。
 
 ## 安装与更新
 
-需要 Python 3.10+、uv 和运行中的 Zotero 9。在仓库根目录执行：
+需要 Python 3.10+、uv 和运行中的 Zotero 10。在仓库根目录执行：
 
 ```powershell
 uv tool install --editable .
@@ -18,7 +18,7 @@ zotero-cli --json app doctor
 zotero-cli --json app plugin-status
 ```
 
-按 `doctor` 的 `next_steps` 处理缺失配置。更新代码后，可编辑安装直接使用本地源码；依赖或入口变化时重新运行 `uv tool install --editable . --force`。插件变化时重新执行 `app install-plugin` 并重启 Zotero。
+按 `doctor` 的 `next_steps` 处理缺失配置。更新代码后，可编辑安装直接使用本地源码；依赖或入口变化时重新运行 `uv tool install --editable . --force`。插件变化时重新执行 `app install-plugin`：命令在 profile 的 `cli-bridge` 目录生成独立安装包；Bridge 可用时自动安装，否则需在插件管理器中从文件安装输出的 `.xpi`，然后重启 Zotero。
 
 ## 日常使用
 

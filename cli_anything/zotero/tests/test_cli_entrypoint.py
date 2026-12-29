@@ -347,6 +347,29 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(payload["citation_count"], 1)
         self.assertTrue(output_path.exists())
 
+    def test_install_plugin_builds_separate_installer(self):
+        bridge = mock.Mock()
+        bridge.execute_js.return_value = {'ok': True, 'data': 'OK: cli-bridge@cli-anything.dev'}
+        for active, method in ((False, 'manual'), (True, 'automatic')):
+            with self.subTest(active=active), mock.patch(
+                'cli_anything.zotero.zotero_cli.current_bridge', return_value=bridge
+            ):
+                bridge.reset_mock()
+                bridge.bridge_endpoint_active.return_value = active
+                result = self.run_cli(['--json', 'app', 'install-plugin'])
+                self.assertEqual(result.returncode, 0, msg=result.stderr)
+                payload = json.loads(result.stdout)
+                installer = Path(payload['plugin_path'])
+                self.assertEqual(payload['method'], method)
+                self.assertTrue(installer.is_file())
+                self.assertEqual(installer.parent, self.env_paths['profile_dir'] / 'cli-bridge')
+                self.assertFalse((self.env_paths['profile_dir'] / 'extensions').exists())
+                if active:
+                    self.assertIn(json.dumps(str(installer)), bridge.execute_js.call_args.args[0])
+                else:
+                    bridge.execute_js.assert_not_called()
+                    self.assertIn('Install manually', payload['message'])
+
     def test_docx_doctor_reports_optional_requirements(self):
         result = self.run_cli(["--json", "docx", "doctor"])
 

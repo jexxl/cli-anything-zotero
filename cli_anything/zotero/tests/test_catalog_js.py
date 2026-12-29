@@ -9,6 +9,31 @@ from cli_anything.zotero.core.jsbridge import JSBridgeClient
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
+@pytest.mark.parametrize('kind', ['collection', 'item'])
+@pytest.mark.parametrize('count', [0, 1, 2])
+def test_catalog_reads_zotero_10_selection(kind, count):
+    client = JSBridgeClient()
+    with mock.patch.object(client, 'execute_js') as execute:
+        client.catalog_read('selection', kind=kind)
+    code = execute.call_args.args[0]
+    selected = [{'key': f'KEY{i}', 'libraryID': 1} for i in range(count)]
+    script = '''
+        const selected = SELECTED;
+        const Zotero = {getActiveZoteroPane: () => ({
+            getSelectedItems: () => selected,
+            getSelectedCollections: () => selected,
+            getSelectedCollection: () => { throw Error('Removed in Zotero 10'); }
+        })};
+    '''.replace('SELECTED', json.dumps(selected)) + '\n(async () => {' + code + '''
+        })().then(rows => console.log(JSON.stringify(rows)))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+    '''
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == selected
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is required to execute bridge JavaScript')
 @pytest.mark.parametrize(('params', 'expected'), [
     ({'collectionRef': 'COLLECTION'}, [1, 6, 4, 2, 3, 5]),
     ({'parentRef': '1'}, [4, 2, 3]),

@@ -346,21 +346,17 @@ def plugin_update_available(profile_dir: Path | None) -> bool:
     return bool(installed and bundled and installed != bundled)
 
 
-def install_plugin_xpi(profile_dir: Path) -> Path:
-    """Build the .xpi from bundled sources and install it into the Zotero profile.
-
-    Returns the path to the installed .xpi file.
-    """
+def build_plugin_xpi(output_dir: Path) -> Path:
+    """Build an installer XPI without modifying installed extensions."""
     src = _plugin_source_dir()
     manifest = src / "manifest.json"
     bootstrap = src / "bootstrap.js"
     if not manifest.is_file() or not bootstrap.is_file():
         raise FileNotFoundError(f"Plugin source files not found in {src}")
 
-    ext_dir = find_extensions_dir(profile_dir)
-    ext_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    xpi_path = ext_dir / f"{PLUGIN_ADDON_ID}.xpi"
+    xpi_path = output_dir / f'cli-bridge-{bundled_plugin_version()}.xpi'
     with zipfile.ZipFile(xpi_path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(manifest, "manifest.json")
         zf.write(bootstrap, "bootstrap.js")

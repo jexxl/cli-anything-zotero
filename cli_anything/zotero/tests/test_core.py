@@ -96,7 +96,7 @@ class PathDiscoveryTests(unittest.TestCase):
             )
             self.assertEqual(runtime_env.profile_dir, env["profile_dir"])
             self.assertEqual(runtime_env.data_dir, env["data_dir"])
-            self.assertEqual(runtime_env.version, "7.0.32")
+            self.assertEqual(runtime_env.version, '10.0.6')
 
     def test_build_environment_accepts_env_profile_dir_pointing_to_profile(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -128,21 +128,29 @@ class PathDiscoveryTests(unittest.TestCase):
             self.assertIsNotNone(path)
             self.assertIn('extensions.zotero.httpServer.localAPI.enabled', path.read_text(encoding="utf-8"))
 
-    def test_install_plugin_xpi_supports_zotero_9_patch_releases(self):
+    def test_build_plugin_xpi_preserves_installed_plugin(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             env = create_sample_environment(Path(tmpdir))
-            xpi_path = zotero_paths.install_plugin_xpi(env["profile_dir"])
+            installed_path = zotero_paths.plugin_xpi_path(env['profile_dir'])
+            installed_path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(installed_path, 'w') as zf:
+                zf.writestr('manifest.json', json.dumps({'version': '1.2.1'}))
+            installed_bytes = installed_path.read_bytes()
+            output_dir = env['profile_dir'] / 'cli-bridge'
+            xpi_path = zotero_paths.build_plugin_xpi(output_dir)
 
             with zipfile.ZipFile(xpi_path) as zf:
                 manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
 
             zotero_app = manifest["applications"]["zotero"]
-            self.assertEqual(manifest["version"], "1.2.1")
-            self.assertEqual(zotero_paths.installed_plugin_version(env["profile_dir"]), "1.2.1")
-            self.assertEqual(zotero_paths.bundled_plugin_version(), "1.2.1")
-            self.assertFalse(zotero_paths.plugin_update_available(env["profile_dir"]))
-            self.assertEqual(zotero_app["strict_min_version"], "6.999")
-            self.assertEqual(zotero_app["strict_max_version"], "9.0.*")
+            self.assertEqual(manifest['version'], '1.2.2')
+            self.assertEqual(xpi_path, output_dir / 'cli-bridge-1.2.2.xpi')
+            self.assertEqual(installed_path.read_bytes(), installed_bytes)
+            self.assertEqual(zotero_paths.installed_plugin_version(env['profile_dir']), '1.2.1')
+            self.assertEqual(zotero_paths.bundled_plugin_version(), '1.2.2')
+            self.assertTrue(zotero_paths.plugin_update_available(env['profile_dir']))
+            self.assertEqual(zotero_app['strict_min_version'], '10.0')
+            self.assertEqual(zotero_app['strict_max_version'], '10.0.*')
 
     def test_find_executable_returns_none_when_unresolved(self):
         with mock.patch.dict("os.environ", {}, clear=True):

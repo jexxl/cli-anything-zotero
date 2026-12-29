@@ -75,7 +75,7 @@ Version=2
     application_ini = """[App]
 Vendor=Zotero
 Name=Zotero
-Version=7.0.32
+Version=10.0.6
 BuildID=20260114201345
 """
     (install_dir / "app").mkdir(exist_ok=True)

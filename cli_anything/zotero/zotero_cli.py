@@ -465,14 +465,14 @@ def app_install_plugin(ctx: click.Context) -> int:
     profile_dir = runtime.environment.profile_dir
     if profile_dir is None:
         raise click.ClickException("Cannot resolve Zotero profile directory.")
-    xpi_path = zotero_paths.install_plugin_xpi(profile_dir)
+    xpi_path = zotero_paths.build_plugin_xpi(profile_dir / 'cli-bridge')
 
     # Try programmatic install via JS bridge (works when bridge is already active)
     if current_bridge(ctx).bridge_endpoint_active():
         js = (
             "var {AddonManager} = ChromeUtils.importESModule("
             "'resource://gre/modules/AddonManager.sys.mjs'); "
-            f"var file = Zotero.File.pathToFile('{str(xpi_path).replace(chr(92), '/')}'); "
+            f'var file = Zotero.File.pathToFile({json.dumps(str(xpi_path))}); '
             "var install = await AddonManager.getInstallForFile(file); "
             "await install.install(); "
             "return 'OK: ' + install.addon.id;"
