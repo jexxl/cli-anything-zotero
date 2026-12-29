@@ -296,7 +296,7 @@ def cluster_records(
         )
         clusters.append(
             {
-                'match': sorted(tokens)[0] if tokens else '',
+                'match': min(tokens) if tokens else '',
                 'match_tokens': sorted(tokens),
                 'match_reason': sorted(cluster_reasons),
                 'count': len(member_records),
@@ -339,7 +339,7 @@ def find_duplicates(
     """
     try:
         transport = bridge.execute_js(fetch_items_js(library_id), wait_seconds=timeout)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return result_payload(
             action='item_duplicates',
             ok=False,

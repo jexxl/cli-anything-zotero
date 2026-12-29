@@ -355,7 +355,7 @@ def run_batch(
                         pdf_sources=pdf_sources,
                     )
                 ]
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 new_rows = [{'line': op['line'], 'op': op['op'], 'ok': False, 'error': f'{type(exc).__name__}: {exc}'}]
             index += 1
         for row in new_rows:
